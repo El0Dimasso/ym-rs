@@ -2102,9 +2102,9 @@ impl App {
         }
     }
 
-    /// Ставит силу визуализатора 0..100 (шаг 5), без записи на диск.
-    pub fn set_viz_strength(&mut self, place: usize, pct: u8) {
-        let v = pct.min(100);
+    /// Ставит силу визуализатора −100..+100 (шаг 5), без записи на диск.
+    pub fn set_viz_strength(&mut self, place: usize, level: i16) {
+        let v = level.clamp(viz::STRENGTH_MIN, viz::STRENGTH_MAX);
         if self.viz_setting(place).strength != v {
             self.viz_setting_mut(place).strength = v;
         }
@@ -2117,8 +2117,8 @@ impl App {
         };
         let l = self.current_layout();
         let tr = widgets::settings_layout(l.content, self.dpi, self.scroll_px()).viz_tracks[place.min(2)];
-        let pct = widgets::viz_strength_from_track_x(tr, x);
-        self.set_viz_strength(place, pct);
+        let level = widgets::viz_strength_from_track_x(tr, x);
+        self.set_viz_strength(place, level);
     }
 
     /// Устанавливает задержку визуализатора (мс), зажимая в допустимый диапазон.

@@ -83,6 +83,9 @@ pub fn paint(app: &mut App, g: &G) {
         if queue_overlay_visible(app) {
             paint_queue_panel(app, g, &l);
         }
+        if app.update.modal() {
+            paint_update_overlay(app, g);
+        }
         let t5 = if perf { Some(std::time::Instant::now()) } else { None };
         if perf {
             let (t0, t1, t2, t3, t4, t5) = (t0.unwrap(), t1.unwrap(), t2.unwrap(), t3.unwrap(), t4.unwrap(), t5.unwrap());
@@ -5214,26 +5217,37 @@ fn paint_settings(app: &mut App, g: &G, c: Rect, dpi: u32) {
             let bg = if active { theme::ACCENT } else { theme::mix(theme::PANEL, theme::CARD_HOVER, app.hover_amt(&hit)) };
             let fg = if active { theme::ON_ACCENT } else { theme::TEXT };
             g.fill_round(r, s(8, dpi) as f32, bg);
-            g.text(def.title, &f_text, r, fg, TextFlags::CENTER | TextFlags::VCENTER);
+            g.text(def.title, &f_text, r, fg, TextFlags::CENTER | TextFlags::VCENTER | TextFlags::ELLIPSIS);
             add_hit(app, r, area, hit);
         }
         g.text("Сила", &f_text, Rect::new(vc.x + pad, vc.y + s(94, dpi), s(48, dpi), s(30, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER);
         let strk = lay.viz_tracks[pi];
-        let sfrac = (strength.min(100) as f32) / 100.0;
+        let level = strength.clamp(viz::STRENGTH_MIN, viz::STRENGTH_MAX);
+        let sfrac = (level as f32) / 200.0;
         let sx0 = strk.x + s(2, dpi);
         let sx1 = strk.right() - s(2, dpi);
+        let smid = sx0 + (sx1 - sx0) / 2;
         let scy = strk.y + strk.h / 2;
         g.fill_round(Rect::new(sx0, scy - line_h / 2, (sx1 - sx0).max(0), line_h), line_h as f32 / 2.0, 0x33FFFFFF);
-        let shx = sx0 + ((sx1 - sx0) as f32 * sfrac).round() as i32;
-        if shx > sx0 {
-            g.fill_round(Rect::new(sx0, scy - line_h / 2, shx - sx0, line_h), line_h as f32 / 2.0, theme::ACCENT);
+        let tick_w = s(2, dpi).max(2);
+        g.fill_round(
+            Rect::new(smid - tick_w / 2, scy - line_h / 2 - s(4, dpi), tick_w, line_h + s(8, dpi)),
+            s(1, dpi) as f32,
+            0x99FFFFFF,
+        );
+        let shx = smid + ((sx1 - sx0) as f32 * sfrac).round() as i32;
+        if shx > smid {
+            g.fill_round(Rect::new(smid, scy - line_h / 2, shx - smid, line_h), line_h as f32 / 2.0, theme::ACCENT);
+        } else if shx < smid {
+            let muted = (0x99 << 24) | (theme::ACCENT & 0x00FF_FFFF);
+            g.fill_round(Rect::new(shx, scy - line_h / 2, smid - shx, line_h), line_h as f32 / 2.0, muted);
         }
         let shit = Hit::VizStrength(pi as u8);
         let samt = app.hover_amt(&shit).max(if app.viz_strength_drag == Some(pi) { 1.0 } else { 0.0 });
         let shr = (s(8, dpi) as f32 * (1.0 + 0.125 * samt)).round() as i32;
         g.fill_ellipse(Rect::new(shx - shr, scy - shr, shr * 2, shr * 2), theme::mix(theme::ACCENT, theme::ACCENT_HOVER, samt));
-        let sval = format!("{}%", strength.min(100));
-        g.text(&sval, &f_text, Rect::new(vc.right() - pad - s(60, dpi), vc.y + s(94, dpi), s(60, dpi), s(30, dpi)), theme::TEXT, TextFlags::RIGHT | TextFlags::VCENTER);
+        let sval = viz::strength_label(level);
+        g.text(&sval, &f_text, Rect::new(vc.right() - pad - s(64, dpi), vc.y + s(94, dpi), s(64, dpi), s(30, dpi)), theme::TEXT, TextFlags::RIGHT | TextFlags::VCENTER);
         add_hit(app, strk, area, shit);
     }
     }
@@ -5353,6 +5367,42 @@ fn paint_settings(app: &mut App, g: &G, c: Rect, dpi: u32) {
         format!("Сервер: {} · модель: {} · ключ сохранён", ai.endpoint, ai.model)
     };
     g.text(&hint, &f_text, Rect::new(ac.x + pad, ac.y + s(160, dpi), ac.w - pad * 2, s(18, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+    }
+
+    // 5a. СТАТИСТИКА: карточка «Обновления» (как в Riff: логотип, версия, кнопка).
+    let uc = lay.update;
+    if onscreen(uc) {
+        g.fill_round(uc, s(12, dpi) as f32, theme::CARD);
+        let logo = s(34, dpi);
+        icons::draw_logo(
+            g,
+            Rect::new(uc.x + pad, uc.y + s(10, dpi), logo, logo),
+            theme::LOGO_BG,
+            theme::LOGO_SUN,
+        );
+        let tx = uc.x + pad + logo + s(10, dpi);
+        let tw2 = (lay.update_toggle.x - tx - s(12, dpi)).max(s(80, dpi));
+        g.text("ym-rs", &f_title, Rect::new(tx, uc.y + s(5, dpi), tw2, s(20, dpi)), theme::TEXT, TextFlags::LEFT | TextFlags::VCENTER);
+        let ver = format!("Версия {}", env!("CARGO_PKG_VERSION"));
+        g.text(&ver, &f_text, Rect::new(tx, uc.y + s(24, dpi), tw2, s(16, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER);
+        let (status, scol) = match app.update.status.as_deref() {
+            Some(st) if !st.is_empty() => {
+                let col = if st.starts_with("Не удалось") { theme::ERROR } else { theme::TEXT_DIM };
+                (st.to_string(), col)
+            }
+            _ if app.update.checking => ("Проверяю обновления…".to_string(), theme::TEXT_DIM),
+            _ => ("Проверка раз в сутки · GitHub Releases".to_string(), theme::TEXT_DIM),
+        };
+        g.text(&status, &f_small, Rect::new(tx, uc.y + s(42, dpi), tw2, s(16, dpi)), scol, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+        let auto_on = app.settings.update_check_enabled;
+        button_clipped(app, g, lay.update_toggle, if auto_on { "Авто: вкл" } else { "Авто: выкл" }, None, Hit::SettingsUpdateToggle, auto_on, dpi, area);
+        if app.update.checking {
+            let r = lay.update_btn;
+            g.fill_round(r, s(8, dpi) as f32, theme::mix(theme::CARD, theme::CARD_HOVER, 0.5));
+            g.text("Проверяю…", &f_text, r, theme::TEXT_DIM, TextFlags::CENTER | TextFlags::VCENTER);
+        } else {
+            button_clipped(app, g, lay.update_btn, "Проверить обновления", None, Hit::UpdateCheck, true, dpi, area);
+        }
     }
 
     // 5. СТАТИСТИКА: year review.

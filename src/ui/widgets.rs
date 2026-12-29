@@ -332,7 +332,7 @@ pub fn settings_account_button(c: Rect, dpi: u32) -> Rect {
     Rect::new(c.right() - s(24, dpi) - w, c.y + s(18, dpi), w, s(34, dpi))
 }
 
-pub const VIZ_STYLES_COUNT: usize = 3;
+pub const VIZ_STYLES_COUNT: usize = 6;
 pub const VIZ_CARD_H: i32 = 132;
 pub const VIZ_HEADER_H: i32 = 26;
 /// Высота карточки «Звук» (DIP): хватает на самую длинную вкладку «Эквалайзер».
@@ -359,10 +359,11 @@ pub const SETTINGS_GROUP_HEADERS: [&str; 6] = [
     "СТАТИСТИКА",
 ];
 
-/// Client x on a strength track → 0..100 in steps of 5.
-pub fn viz_strength_from_track_x(tr: Rect, x: i32) -> u8 {
+/// Client x on a strength track → −100..+100 in steps of 5; center = 0.
+pub fn viz_strength_from_track_x(tr: Rect, x: i32) -> i16 {
     let frac = ((x - tr.x) as f32 / tr.w.max(1) as f32).clamp(0.0, 1.0);
-    (((frac * 100.0) / 5.0).round() as i32 * 5).clamp(0, 100) as u8
+    let raw = frac * 200.0 - 100.0;
+    (((raw / 5.0).round() as i16) * 5).clamp(-100, 100)
 }
 
 /// Client x on the visualizer-delay track → 0..=DELAY_MAX_MS in steps of DELAY_STEP_MS.
@@ -387,7 +388,7 @@ pub struct SettingsLayout {
     /// Three visualizer cards: mini, player, bar.
     pub viz: [Rect; 3],
     /// Style pills inside each visualizer card.
-    pub viz_styles: [[Rect; 3]; 3],
+    pub viz_styles: [[Rect; VIZ_STYLES_COUNT]; 3],
     /// Strength slider tracks inside each visualizer card.
     pub viz_tracks: [Rect; 3],
     /// Delay card under the three visualizer cards.
@@ -401,6 +402,12 @@ pub struct SettingsLayout {
     pub discord_toggle: Rect,
     pub cache: Rect,
     pub ai: Rect,
+    /// Карточка «Обновления» под заголовком «СТАТИСТИКА».
+    pub update: Rect,
+    /// «Проверить обновления» в карточке обновлений.
+    pub update_btn: Rect,
+    /// «Авто: вкл/выкл» в карточке обновлений.
+    pub update_toggle: Rect,
     pub year: Rect,
     pub about: Rect,
     pub ai_edits: [Rect; 3],
@@ -432,21 +439,24 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
     let viz_gap = s(10, dpi);
     let vh = s(VIZ_CARD_H, dpi);
     let mut viz = [Rect::new(0, 0, 0, 0); 3];
-    let mut viz_styles = [[Rect::new(0, 0, 0, 0); 3]; 3];
+    let mut viz_styles = [[Rect::new(0, 0, 0, 0); VIZ_STYLES_COUNT]; 3];
     let mut viz_tracks = [Rect::new(0, 0, 0, 0); 3];
     let ctrl_x = x + pad + s(52, dpi);
-    let btn_w = s(112, dpi);
     let btn_h = s(30, dpi);
-    let btn_step = s(120, dpi);
     let track_w = (w - 2 * pad - s(52, dpi) - s(64, dpi)).max(0);
+    let pills_w = (w - 2 * pad - s(52, dpi)).max(0);
+    let pill_gap = s(6, dpi);
+    let pill_w = ((pills_w - pill_gap * (VIZ_STYLES_COUNT as i32 - 1))
+        / VIZ_STYLES_COUNT as i32)
+        .max(s(36, dpi));
     for p in 0..3 {
         y += viz_gap;
         viz[p] = Rect::new(x, y, w, vh);
-        for i in 0..3 {
+        for i in 0..VIZ_STYLES_COUNT {
             viz_styles[p][i] = Rect::new(
-                ctrl_x + i as i32 * btn_step,
+                ctrl_x + i as i32 * (pill_w + pill_gap),
                 y + s(54, dpi),
-                btn_w,
+                pill_w,
                 btn_h,
             );
         }
@@ -508,10 +518,27 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
     ];
     y = ai.bottom();
 
-    // 6. СТАТИСТИКА: year review + about line.
+    // 6. СТАТИСТИКА: update card + year review + about line.
     y += s(12, dpi);
     headers[5] = Rect::new(x, y, w, hh);
     y += hh;
+    let update = Rect::new(x, y, w, s(66, dpi));
+    let upd_btn_w = s(170, dpi);
+    let upd_tog_w = s(112, dpi);
+    let update_btn = Rect::new(
+        update.x + update.w - pad - upd_btn_w,
+        update.y + s(18, dpi),
+        upd_btn_w,
+        s(30, dpi),
+    );
+    let update_toggle = Rect::new(
+        update_btn.x - s(8, dpi) - upd_tog_w,
+        update.y + s(18, dpi),
+        upd_tog_w,
+        s(30, dpi),
+    );
+    y = update.bottom();
+    y += s(8, dpi);
     let year = Rect::new(x, y, w, s(66, dpi));
     let about = Rect::new(x, year.bottom() + s(8, dpi), w, s(18, dpi));
     let total_h = (about.bottom() - y0) + s(10, dpi);
@@ -530,6 +557,9 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
         discord_toggle,
         cache,
         ai,
+        update,
+        update_btn,
+        update_toggle,
         year,
         about,
         ai_edits,
@@ -735,6 +765,18 @@ pub enum Hit {
     SettingsYearReview,
     YearShare,
     SettingsLogin,
+    /// Карточка «Обновления»: кнопка «Проверить обновления».
+    UpdateCheck,
+    /// Тумблер «Авто: вкл/выкл» в карточке обновлений.
+    SettingsUpdateToggle,
+    // Оверлей обновления.
+    UpdateInstall,
+    UpdateLater,
+    UpdateSkip,
+    UpdateOpenPage,
+    UpdateRetry,
+    UpdateRestart,
+    UpdateNextLaunch,
     // Yandex sign-in overlay.
     LoginAction,
     LoginCancel,
@@ -1338,7 +1380,7 @@ mod tests {
             for p in 0..3 {
                 let vc = l.viz[p];
                 let pad = s(16, dpi);
-                for i in 0..3 {
+                for i in 0..VIZ_STYLES_COUNT {
                     let r = l.viz_styles[p][i];
                     assert!(r.x >= vc.x && r.right() <= vc.right() - pad, "style pill escapes card: {r:?} in {vc:?}");
                     assert!(r.y >= vc.y && r.bottom() <= l.viz_tracks[p].y, "style pill overlaps slider: {r:?}");
@@ -1366,25 +1408,24 @@ mod tests {
     }
 
     #[test]
-    fn viz_strength_from_track_x_clamps_and_steps_5() {
+    fn viz_strength_from_track_x_bipolar() {
         let tr = Rect::new(100, 200, 400, 30);
-        assert_eq!(viz_strength_from_track_x(tr, 100), 0);
-        assert_eq!(viz_strength_from_track_x(tr, 0), 0);
+        assert_eq!(viz_strength_from_track_x(tr, 100), -100);
+        assert_eq!(viz_strength_from_track_x(tr, 0), -100);
         assert_eq!(viz_strength_from_track_x(tr, 500), 100);
         assert_eq!(viz_strength_from_track_x(tr, 900), 100);
-        assert_eq!(viz_strength_from_track_x(tr, 300), 50);
-        let v = viz_strength_from_track_x(tr, 100 + 52);
-        assert_eq!(v, 15);
-        assert_eq!(v % 5, 0);
+        assert_eq!(viz_strength_from_track_x(tr, 300), 0);
+        assert_eq!(viz_strength_from_track_x(tr, 100 + 52), -75);
+        assert_eq!(viz_strength_from_track_x(tr, 100 + 197), 0);
         for x in (100..=500).step_by(7) {
             let v = viz_strength_from_track_x(tr, x);
             assert_eq!(v % 5, 0);
-            assert!(v <= 100);
+            assert!((-100..=100).contains(&v));
         }
         // New settings hits repaint the content area on hover.
         for h in [
             Hit::VizStyle { place: 0, style: 1 },
-            Hit::VizStyle { place: 2, style: 2 },
+            Hit::VizStyle { place: 2, style: 5 },
             Hit::VizStrength(0),
             Hit::VizStrength(2),
         ] {

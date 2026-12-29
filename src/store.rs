@@ -88,11 +88,11 @@ pub struct AiWave {
     pub api_key: String,
 }
 
-/// Style and strength (0..100) of one visualizer place.
+/// Style and bipolar strength (-100..100) of one visualizer place.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VizSetting {
     pub style: String,
-    pub strength: u8,
+    pub strength: i16,
 }
 
 impl VizSetting {
@@ -153,6 +153,12 @@ pub struct Settings {
     pub viz_delay_ms: u16,
     /// Настройки собственного звукового тракта (общие для всех профилей).
     pub fx: crate::audio_fx::FxSettings,
+    /// Автоматически проверять обновления на GitHub (раз в сутки).
+    pub update_check_enabled: bool,
+    /// Момент последней проверки обновлений, мс эпохи (0 — ещё не проверяли).
+    pub update_last_check_ms: u64,
+    /// Версия, которую пользователь попросил пропустить («Пропустить эту версию»).
+    pub update_skipped_version: String,
 }
 
 impl Default for Settings {
@@ -174,6 +180,9 @@ impl Default for Settings {
             viz_bar: VizSetting::for_place(crate::ui::viz::VizPlace::Bar),
             viz_delay_ms: crate::audio_eq::DELAY_DEFAULT_MS,
             fx: crate::audio_fx::FxSettings::default(),
+            update_check_enabled: true,
+            update_last_check_ms: 0,
+            update_skipped_version: String::new(),
         }
     }
 }
@@ -390,7 +399,7 @@ pub fn snapshot_from_json(v: &Value) -> Option<Snapshot> {
 }
 
 pub fn settings_to_json(s: &Settings) -> Value {
-    let viz = |v: &VizSetting| json!({ "style": v.style, "strength": v.strength });
+    let viz = |v: &VizSetting| json!({ "style": v.style, "strength": v.strength, "v": 2 });
     let pinned: Vec<Value> = s
         .pinned_playlists
         .iter()
@@ -418,6 +427,9 @@ pub fn settings_to_json(s: &Settings) -> Value {
         "viz_bar": viz(&s.viz_bar),
         "viz_delay_ms": s.viz_delay_ms,
         "fx": crate::audio_fx::fx_to_json(&s.fx),
+        "update_check_enabled": s.update_check_enabled,
+        "update_last_check_ms": s.update_last_check_ms,
+        "update_skipped_version": s.update_skipped_version.trim(),
     })
 }
 
@@ -429,10 +441,20 @@ fn viz_from(v: &Value, key: &str, place: crate::ui::viz::VizPlace) -> VizSetting
         .and_then(|x| x.as_str())
         .map(|s| crate::ui::viz::resolve_style(place, s).to_string())
         .unwrap_or(d.style);
+    let version = o
+        .and_then(|o| o.get("v"))
+        .and_then(|x| x.as_i64())
+        .unwrap_or(0);
     let strength = o
         .and_then(|o| o.get("strength"))
-        .and_then(|x| x.as_u64())
-        .map(|n| n.min(100) as u8)
+        .and_then(|x| x.as_i64())
+        .map(|n| {
+            if version >= 2 {
+                n.clamp(crate::ui::viz::STRENGTH_MIN as i64, crate::ui::viz::STRENGTH_MAX as i64) as i16
+            } else {
+                crate::ui::viz::migrate_strength(n.clamp(0, 100) as u8)
+            }
+        })
         .unwrap_or(d.strength);
     VizSetting { style, strength }
 }
@@ -550,6 +572,20 @@ pub fn settings_from_json(v: &Value) -> Settings {
             .map(|x| x.min(crate::audio_eq::DELAY_MAX_MS as u64) as u16)
             .unwrap_or(d.viz_delay_ms),
         fx: crate::audio_fx::fx_from_json(v.get("fx")),
+        update_check_enabled: v
+            .get("update_check_enabled")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(true),
+        update_last_check_ms: v
+            .get("update_last_check_ms")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0),
+        update_skipped_version: v
+            .get("update_skipped_version")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string(),
     }
 }
 
@@ -924,9 +960,9 @@ mod tests {
                 model: "m".into(),
                 api_key: "k".into(),
             },
-            viz_mini: VizSetting { style: "rings".into(), strength: 80 },
-            viz_player: VizSetting { style: "radial".into(), strength: 40 },
-            viz_bar: VizSetting { style: "mirror".into(), strength: 100 },
+            viz_mini: VizSetting { style: "pulse".into(), strength: 35 },
+            viz_player: VizSetting { style: "orbit".into(), strength: -40 },
+            viz_bar: VizSetting { style: "mirror".into(), strength: 60 },
             viz_delay_ms: 170,
             fx: crate::audio_fx::FxSettings::default(),
             sidebar_collapsed: true,
@@ -1019,29 +1055,48 @@ mod tests {
 
     #[test] fn viz_settings_defaults_roundtrip_and_garbage() {
         let d = Settings::default();
-        assert_eq!(d.viz_mini.style, "rays");
-        assert_eq!(d.viz_player.style, "wave");
-        assert_eq!(d.viz_bar.style, "wave");
+        assert_eq!(d.viz_mini.style, "aurora");
+        assert_eq!(d.viz_player.style, "aurora");
+        assert_eq!(d.viz_bar.style, "ribbon");
         for v in [&d.viz_mini, &d.viz_player, &d.viz_bar] {
-            assert_eq!(v.strength, 60);
+            assert_eq!(v.strength, 0);
         }
         let custom = Settings {
-            viz_mini: VizSetting { style: "bars".into(), strength: 95 },
-            viz_player: VizSetting { style: "radial".into(), strength: 0 },
-            viz_bar: VizSetting { style: "mirror".into(), strength: 55 },
+            viz_mini: VizSetting { style: "ring".into(), strength: 35 },
+            viz_player: VizSetting { style: "orbit".into(), strength: -40 },
+            viz_bar: VizSetting { style: "mirror".into(), strength: 60 },
             ..Settings::default()
         };
-        assert_eq!(settings_from_json(&settings_to_json(&custom)), custom);
-        // Unknown style from another place → place default; strength clamped to 100.
-        let v = serde_json::json!({
+        let j = settings_to_json(&custom);
+        assert_eq!(j["viz_mini"]["style"], "ring");
+        assert_eq!(j["viz_mini"]["v"], 2);
+        assert_eq!(j["viz_player"]["strength"], -40);
+        assert_eq!(j["viz_player"]["v"], 2);
+        assert_eq!(j["viz_bar"]["style"], "mirror");
+        assert_eq!(j["viz_bar"]["v"], 2);
+        assert_eq!(settings_from_json(&j), custom);
+        // Старый формат без "v": сила 0..100 мигрирует в биполярную.
+        let old = serde_json::json!({
             "viz_mini": { "style": "wave", "strength": 250 },
             "viz_player": { "style": "rays", "strength": 15 },
             "viz_bar": { "style": "bogus", "strength": -3 }
         });
-        let got = settings_from_json(&v);
-        assert_eq!(got.viz_mini, VizSetting { style: "rays".into(), strength: 100 });
-        assert_eq!(got.viz_player, VizSetting { style: "wave".into(), strength: 15 });
-        assert_eq!(got.viz_bar, VizSetting { style: "wave".into(), strength: 60 });
+        let got = settings_from_json(&old);
+        assert_eq!(got.viz_mini, VizSetting { style: "wave".into(), strength: 50 });
+        assert_eq!(got.viz_player.style, "aurora");
+        assert_eq!(got.viz_player.strength, crate::ui::viz::migrate_strength(15));
+        assert_eq!(got.viz_bar.style, "ribbon");
+        assert_eq!(got.viz_bar.strength, -90);
+        // Новый формат v:2: значения клампятся в -100..100.
+        let new = serde_json::json!({
+            "viz_mini": { "style": "pulse", "strength": 500, "v": 2 },
+            "viz_player": { "style": "halo", "strength": -500, "v": 2 },
+            "viz_bar": { "style": "blocks", "strength": -35, "v": 2 }
+        });
+        let got = settings_from_json(&new);
+        assert_eq!(got.viz_mini, VizSetting { style: "pulse".into(), strength: 100 });
+        assert_eq!(got.viz_player, VizSetting { style: "halo".into(), strength: -100 });
+        assert_eq!(got.viz_bar, VizSetting { style: "blocks".into(), strength: -35 });
         // Garbage shapes and old JSON without viz keys fall back to defaults.
         for bad in [
             serde_json::json!({ "viz_mini": "oops", "viz_player": 5, "viz_bar": null }),
@@ -1054,11 +1109,6 @@ mod tests {
             assert_eq!(s.viz_player, Settings::default().viz_player);
             assert_eq!(s.viz_bar, Settings::default().viz_bar);
         }
-        // Wire format includes all three keys.
-        let j = settings_to_json(&custom);
-        assert_eq!(j["viz_mini"]["style"], "bars");
-        assert_eq!(j["viz_player"]["strength"], 0);
-        assert_eq!(j["viz_bar"]["style"], "mirror");
     }
 
     #[test] fn likes_cache_roundtrip_and_garbage() {
