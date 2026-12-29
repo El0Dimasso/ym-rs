@@ -1,0 +1,16 @@
+﻿[package]
+name = "ym_rs"
+version = "0.1.0"
+edition = "2021"
+description = "Неофициальный десктопный клиент Яндекс Музыки на Rust + GDI+"
+license = "MIT"
+repository = "https://github.com/El0Dimasso/ym-rs"
+
+[dependencies]
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

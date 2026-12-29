@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="72 0 32 80" width="384" height="960">
+  <!--
+    Tonearm sprite for ym-rs (derived from the "vs-vinyl-player" component by vividsites,
+    MIT-0; restyled: cooler chrome, dark base plate, #FF8A8A accent trim).
+    Logical sprite box: 32 x 80 units, origin at (72, 0) of the original 100x100 viewBox.
+    Pivot: (16, 14) units; stylus tip: (14.4, 72.2) units; arm length: 58.30 units.
+    With rotation 0 the arm points straight down (90 deg in screen coordinates).
+    Exported at 12 px/unit -> 384 x 960 px (pivot at 192,168 px; stylus at 172.8,866.4 px).
+  -->
+  <defs>
+    <linearGradient id="ta-tube" x1="0" x2="1">
+      <stop offset="0" stop-color="#7f838d"/>
+      <stop offset=".45" stop-color="#f7f8fb"/>
+      <stop offset="1" stop-color="#9aa0ab"/>
+    </linearGradient>
+    <radialGradient id="ta-ball" cx=".35" cy=".35">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset=".6" stop-color="#c2c6cf"/>
+      <stop offset="1" stop-color="#636773"/>
+    </radialGradient>
+    <linearGradient id="ta-weight" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#17181d"/>
+      <stop offset=".28" stop-color="#444752"/>
+      <stop offset=".6" stop-color="#24262d"/>
+      <stop offset="1" stop-color="#101116"/>
+    </linearGradient>
+    <linearGradient id="ta-plate" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2a2c34"/>
+      <stop offset=".5" stop-color="#17181d"/>
+      <stop offset="1" stop-color="#0d0e12"/>
+    </linearGradient>
+    <linearGradient id="ta-accent" x1="0" x2="1">
+      <stop offset="0" stop-color="#e07070"/>
+      <stop offset=".4" stop-color="#ffb0b0"/>
+      <stop offset=".65" stop-color="#ff8a8a"/>
+      <stop offset="1" stop-color="#cf5e5e"/>
+    </linearGradient>
+    <filter id="ta-blur" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation=".9"/>
+    </filter>
+  </defs>
+
+  <!-- base plate under the pivot -->
+  <circle cx="88" cy="14" r="10.2" fill="url(#ta-plate)" stroke="#3c3f4b" stroke-width=".5"/>
+  <circle cx="88" cy="14" r="8.9" fill="none" stroke="rgba(255,255,255,.10)" stroke-width=".35"/>
+  <g fill="#0c0d10" stroke="#4d5160" stroke-width=".3">
+    <circle cx="88" cy="5.4" r=".75"/>
+    <circle cx="95.4" cy="18.3" r=".75"/>
+    <circle cx="80.6" cy="18.3" r=".75"/>
+  </g>
+
+  <!-- soft shadow of the arm and headshell -->
+  <g opacity=".34" filter="url(#ta-blur)">
+    <path d="M88 14 L88 63.5 L86.4 72.2" fill="none" stroke="#000" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(.5 .7)"/>
+    <rect x="84.2" y="62.5" width="5.6" height="10" rx="1" transform="rotate(10 87 67) translate(.5 .7)" fill="#000"/>
+  </g>
+
+  <!-- counterweight -->
+  <rect x="85" y="2" width="6" height="9.6" rx="1.6" fill="url(#ta-weight)"/>
+  <g stroke="rgba(255,255,255,.14)" stroke-width=".22">
+    <line x1="85.4" y1="4.4" x2="90.6" y2="4.4"/>
+    <line x1="85.4" y1="5.7" x2="90.6" y2="5.7"/>
+    <line x1="85.4" y1="7.0" x2="90.6" y2="7.0"/>
+  </g>
+  <rect x="85" y="9.2" width="6" height=".9" fill="url(#ta-accent)"/>
+
+  <!-- tube -->
+  <path d="M88 14 L88 63.5 L86.4 72.2" fill="none" stroke="#0c0d11" stroke-width="2.55" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M88 14 L88 63.5 L86.4 72.2" fill="none" stroke="url(#ta-tube)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- headshell + cartridge -->
+  <g transform="rotate(10 87 67)">
+    <rect x="84.2" y="62.5" width="5.6" height="10" rx="1" fill="#21232a" stroke="#4b4f5c" stroke-width=".25"/>
+    <rect x="84.7" y="63.2" width="4.6" height="1.3" rx=".45" fill="url(#ta-accent)"/>
+    <rect x="84.9" y="65.4" width="4.2" height=".5" rx=".25" fill="rgba(255,255,255,.22)"/>
+    <circle cx="85.7" cy="70.2" r=".42" fill="#0e0f12"/>
+    <circle cx="88.3" cy="70.2" r=".42" fill="#0e0f12"/>
+    <!-- cantilever + stylus -->
+    <path d="M83.2 64.5 l-2.6 -.4" stroke="#e6e2da" stroke-width=".8" stroke-linecap="round"/>
+  </g>
+
+  <!-- pivot bearing + chrome ball -->
+  <circle cx="88" cy="14" r="6.1" fill="#101116" stroke="#4b4f5c" stroke-width=".45"/>
+  <circle cx="88" cy="14" r="5.2" fill="url(#ta-ball)"/>
+  <circle cx="88" cy="14" r="2" fill="#2a2d36"/>
+  <ellipse cx="86.3" cy="12.2" rx="1.5" ry=".9" fill="#ffffff" opacity=".7" transform="rotate(-30 86.3 12.2)"/>
+</svg>

@@ -1,0 +1,9 @@
+/target/
+/setup/target/
+/.superpowers/
+/dist/
+/.git.backup/
+*.log
+*.old*.exe
+Thumbs.db
+.DS_Store

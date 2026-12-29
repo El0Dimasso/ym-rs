@@ -1,0 +1,1728 @@
+//! Minimal Win32 GUI (no external crates): playlists on the left, tracks on the right.
+//! Selecting a playlist loads its tracks; selecting a track plays it.
+//! The first entry is «Моя волна» — infinite personal radio (rotor user:onyourwave).
+
+use crate::api;
+use crate::fmt_time;
+use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+type HWND = *mut c_void;
+type HINSTANCE = *mut c_void;
+type WPARAM = usize;
+type LPARAM = isize;
+type LRESULT = isize;
+
+#[link(name = "user32")]
+extern "system" {
+    fn CreateWindowExW(
+        ex_style: u32,
+        class: *const u16,
+        title: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: HWND,
+        menu: *mut c_void,
+        instance: HINSTANCE,
+        param: *mut c_void,
+    ) -> HWND;
+    fn ShowWindow(h: HWND, cmd: i32) -> i32;
+    fn UpdateWindow(h: HWND) -> i32;
+    fn GetMessageW(msg: *mut MSG, h: HWND, min: u32, max: u32) -> i32;
+    fn TranslateMessage(msg: *const MSG) -> i32;
+    fn DispatchMessageW(msg: *const MSG) -> isize;
+    fn DefWindowProcW(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
+    fn PostQuitMessage(code: i32);
+    fn RegisterClassExW(wc: *const WNDCLASSEXW) -> u16;
+    fn LoadCursorW(instance: HINSTANCE, name: *const u16) -> *mut c_void;
+    fn LoadImageW(
+        instance: HINSTANCE,
+        name: *const u16,
+        kind: u32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> *mut c_void;
+    fn GetSystemMetrics(index: i32) -> i32;
+    fn SendMessageW(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
+    fn SetWindowTextW(h: HWND, text: *const u16) -> i32;
+    fn SetTimer(h: HWND, id: usize, elapse: u32, proc: *const c_void) -> usize;
+    fn SetScrollRange(h: HWND, bar: i32, min: i32, max: i32, redraw: i32) -> i32;
+    fn SetScrollPos(h: HWND, bar: i32, pos: i32, redraw: i32) -> i32;
+    fn GetScrollPos(h: HWND, bar: i32) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
+    fn GetLastError() -> u32;
+}
+
+#[repr(C)]
+struct MSG {
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    time: u32,
+    pt_x: i32,
+    pt_y: i32,
+}
+
+#[repr(C)]
+struct WNDCLASSEXW {
+    cb_size: u32,
+    style: u32,
+    wnd_proc: Option<extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT>,
+    cls_extra: i32,
+    wnd_extra: i32,
+    instance: HINSTANCE,
+    icon: *mut c_void,
+    cursor: *mut c_void,
+    background: *mut c_void,
+    menu_name: *const u16,
+    class_name: *const u16,
+    small_icon: *mut c_void,
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+const WM_DESTROY: u32 = 0x0002;
+const WM_TIMER: u32 = 0x0113;
+const WM_HSCROLL: u32 = 0x0114;
+const WM_COMMAND: u32 = 0x0111;
+const LB_ADDSTRING: u32 = 0x0180;
+const LB_RESETCONTENT: u32 = 0x0184;
+const LB_GETCURSEL: u32 = 0x0188;
+const LB_SETCURSEL: u32 = 0x0186;
+
+const ID_PLAYLISTS: usize = 101;
+const ID_TRACKS: usize = 102;
+const ID_STATUS: usize = 103;
+const ID_VOLUME: usize = 104;
+const ID_VOLLABEL: usize = 105;
+const ID_LIKE: usize = 106;
+const ID_SKIP: usize = 107;
+const ID_PROGRESS: usize = 108;
+const ID_SHUFFLE: usize = 109;
+const ID_STOP: usize = 110;
+const ID_TIMER: usize = 1;
+const SB_CTL: i32 = 2; // scroll bar is a control
+
+/// Kind reserved for the synthetic «Моя волна» playlist entry.
+const WAVE_KIND: u64 = 0;
+/// Kind reserved for the synthetic «♥ Мне нравится» playlist entry.
+const LIKED_KIND: u64 = u64::MAX;
+
+struct State {
+    token: String,
+    uid: String,
+    playlists: Vec<api::Playlist>,
+    tracks: Vec<api::Track>,
+    /// Kind of the playlist whose tracks are currently in `tracks`.
+    tracks_playlist: Option<u64>,
+    /// Kind currently being fetched in a background thread.
+    loading_playlist: Option<u64>,
+    /// (playlist kind, track index) that was last started.
+    last_played: Option<(u64, usize)>,
+    current_label: String,
+    /// Id of the track that is currently playing (last started).
+    current_track_id: String,
+    /// Track ids the user has liked (loaded in the background at startup).
+    liked: HashSet<String>,
+    /// Liked ids in newest-first order (as returned by the API).
+    liked_order: Vec<String>,
+    /// Cached track metadata of liked tracks (local likes cache).
+    liked_tracks: HashMap<String, api::Track>,
+    /// Metadata of the track that is currently playing.
+    current_track: Option<api::Track>,
+    /// Last text set on the like button (to avoid redundant SetWindowText calls).
+    like_btn_text: String,
+    // --- likes ---
+    /// A background refresh of the liked ids is in flight.
+    likes_refreshing: bool,
+    /// Playlist listbox needs a redraw (likes count changed).
+    playlists_dirty: bool,
+    // --- seek slider ---
+    /// The user is dragging the progress slider; do not overwrite its position.
+    dragging_progress: bool,
+    /// Timer ticks, used for the periodic likes refresh.
+    tick_count: u64,
+    // --- wave ---
+    wave_queue_id: String,
+    wave_batch_id: Option<String>,
+    wave_loading: bool,
+    /// Track ids ever offered by the wave (persisted in wave_seen.json).
+    wave_seen: Vec<String>,
+    // --- playback / auto-next ---
+    play_gen: u64,
+    /// Random order mode: next/auto-next picks a random track from the list.
+    shuffle: bool,
+    /// Recently played indices in shuffle mode (to avoid immediate repeats).
+    shuffle_recent: Vec<usize>,
+    /// Gen that was actually handed over to MCI by the UI thread.
+    mci_gen: u64,
+    /// (gen, path) prepared by a worker thread; the UI thread starts playback.
+    pending_play: Option<(u64, String)>,
+    /// Ids of tracks being prefetched into the cache in the background.
+    prefetch_inflight: HashSet<String>,
+    /// Indices of the upcoming tracks planned by the prefetcher (in play order).
+    /// The first one is the next track; fetch_next consumes the queue.
+    planned_queue: Vec<usize>,
+    /// Last text set on the stop/play button.
+    stop_btn_text: String,
+    playing: Option<(u64, usize)>,
+    was_playing: bool,
+    /// Set by background threads after `tracks` changed; the UI thread redraws the listbox.
+    list_dirty: bool,
+}
+
+static STATE: OnceLock<Arc<Mutex<State>>> = OnceLock::new();
+static HWND_PLAYLISTS: AtomicIsize = AtomicIsize::new(0);
+static HWND_TRACKS: AtomicIsize = AtomicIsize::new(0);
+static HWND_STATUS: AtomicIsize = AtomicIsize::new(0);
+static HWND_VOLUME: AtomicIsize = AtomicIsize::new(0);
+static HWND_VOLLABEL: AtomicIsize = AtomicIsize::new(0);
+static HWND_LIKE: AtomicIsize = AtomicIsize::new(0);
+static HWND_SKIP: AtomicIsize = AtomicIsize::new(0);
+static HWND_PROGRESS: AtomicIsize = AtomicIsize::new(0);
+static HWND_SHUFFLE: AtomicIsize = AtomicIsize::new(0);
+static HWND_STOP: AtomicIsize = AtomicIsize::new(0);
+static RNG_STATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+
+/// Tiny PRNG (xorshift64) for shuffle mode — no external crates.
+fn rand_below(n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    let mut x = RNG_STATE.load(Ordering::Relaxed);
+    if x == 0 {
+        x = now_ms() as u64 | 1;
+    }
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    RNG_STATE.store(x, Ordering::Relaxed);
+    (x as usize) % n
+}
+
+fn state() -> &'static Arc<Mutex<State>> {
+    STATE.get().expect("STATE not initialized")
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn set_status(text: &str) {
+    let w = wide(text);
+    let h = HWND_STATUS.load(Ordering::Relaxed) as HWND;
+    if !h.is_null() {
+        unsafe { SetWindowTextW(h, w.as_ptr()) };
+    }
+}
+
+fn set_volume_label(v: u16) {
+    let w = wide(&format!("Громкость: {}%", v));
+    let h = HWND_VOLLABEL.load(Ordering::Relaxed) as HWND;
+    if !h.is_null() {
+        unsafe { SetWindowTextW(h, w.as_ptr()) };
+    }
+}
+
+fn apply_gui_volume(v: u16) {
+    let v = v.min(100);
+    crate::mci::set_volume(v);
+    crate::save_volume(v);
+    set_volume_label(v);
+}
+
+fn fill_playlists(st: &State) {
+    let lb = HWND_PLAYLISTS.load(Ordering::Relaxed) as HWND;
+    unsafe {
+        let prev = SendMessageW(lb, LB_GETCURSEL, 0, 0);
+        SendMessageW(lb, LB_RESETCONTENT, 0, 0);
+        for p in &st.playlists {
+            let s = if p.kind == WAVE_KIND {
+                wide(&p.title)
+            } else if p.kind == LIKED_KIND {
+                wide(&format!("{}  ({} тр.)", p.title, st.liked.len()))
+            } else {
+                wide(&format!("{}  ({} тр.)", p.title, p.count))
+            };
+            SendMessageW(lb, LB_ADDSTRING, 0, s.as_ptr() as LPARAM);
+        }
+        let sel = if prev >= 0 && (prev as usize) < st.playlists.len() {
+            prev as usize
+        } else {
+            0
+        };
+        SendMessageW(lb, LB_SETCURSEL, sel, 0);
+    }
+}
+
+fn show_progress_status(pos: u64, len: u64) {
+    let label = {
+        let g = state().lock().unwrap();
+        g.current_label.clone()
+    };
+    if !label.is_empty() {
+        set_status(&format!("▶ {}   {} / {}", label, fmt_time(pos), fmt_time(len)));
+    }
+}
+
+fn fill_tracks(st: &State) {
+    let lb = HWND_TRACKS.load(Ordering::Relaxed) as HWND;
+    unsafe {
+        SendMessageW(lb, LB_RESETCONTENT, 0, 0);
+        for t in &st.tracks {
+            let s = wide(&t.label());
+            SendMessageW(lb, LB_ADDSTRING, 0, s.as_ptr() as LPARAM);
+        }
+    }
+}
+
+fn spawn_load_playlist(kind: u64, title: String, token: String, uid: String) {
+    set_status(&format!("Загружаю плейлист «{}»…", title));
+    std::thread::spawn(move || {
+        let res = api::playlist_tracks(&token, &uid, kind);
+        let mut g = state().lock().unwrap();
+        // A newer playlist selection superseded this load — discard the stale result.
+        if g.loading_playlist != Some(kind) {
+            return;
+        }
+        g.loading_playlist = None;
+        match res {
+            Ok(tracks) => {
+                g.tracks = tracks;
+                g.tracks_playlist = Some(kind);
+                g.last_played = None;
+                g.list_dirty = true;
+                let n = g.tracks.len();
+                drop(g);
+                set_status(&format!("«{}»: {} треков. Клик по треку — играть.", title, n));
+            }
+            Err(e) => {
+                drop(g);
+                set_status(&format!("Ошибка: {}", e));
+            }
+        }
+    });
+}
+
+/// Save the wave "already heard" journal to disk.
+fn wave_seen_save(g: &State) {
+    if let Ok(s) = serde_json::to_string(&g.wave_seen) {
+        let _ = std::fs::write(crate::wave_seen_file(), s);
+    }
+}
+
+/// Fetch wave batches until `want` unseen tracks are collected.
+/// Fresh queueIds are used per attempt so the rotor gives different mixes;
+/// tracks already in `wave_seen` are filtered out and new ones are recorded.
+/// Returns (fresh tracks, last queueId, last batchId).
+fn wave_fetch_fresh(
+    token: &str,
+    want: usize,
+    max_attempts: usize,
+) -> Result<(Vec<api::Track>, String, Option<String>), String> {
+    let mut fresh: Vec<api::Track> = Vec::new();
+    let mut last_qid = String::new();
+    let mut last_bid: Option<String> = None;
+    let mut last_err: Option<String> = None;
+    for attempt in 0..max_attempts {
+        let qid = format!("ymrs{}-{}", now_ms(), attempt);
+        match api::wave_tracks(token, &qid, None) {
+            Ok(batch) => {
+                last_qid = qid;
+                last_bid = if batch.batch_id.is_empty() {
+                    None
+                } else {
+                    Some(batch.batch_id)
+                };
+                let mut g = state().lock().unwrap();
+                for t in batch.tracks {
+                    if g.wave_seen.iter().any(|x| x == &t.id) {
+                        continue;
+                    }
+                    if fresh.iter().any(|x| x.id == t.id) {
+                        continue;
+                    }
+                    g.wave_seen.push(t.id.clone());
+                    fresh.push(t);
+                }
+                if g.wave_seen.len() > 3000 {
+                    let drop_n = g.wave_seen.len() - 3000;
+                    g.wave_seen.drain(0..drop_n);
+                }
+                drop(g);
+                if fresh.len() >= want {
+                    break;
+                }
+            }
+            Err(e) => {
+                last_err = Some(e);
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    if fresh.is_empty() {
+        if let Some(e) = last_err {
+            return Err(e);
+        }
+        // The journal covered everything the rotor offered: reset it and retry.
+        {
+            let mut g = state().lock().unwrap();
+            g.wave_seen.clear();
+        }
+        for attempt in 0..max_attempts.min(4) {
+            let qid = format!("ymrs{}-r{}", now_ms(), attempt);
+            match api::wave_tracks(token, &qid, None) {
+                Ok(batch) => {
+                    last_qid = qid;
+                    last_bid = if batch.batch_id.is_empty() {
+                        None
+                    } else {
+                        Some(batch.batch_id)
+                    };
+                    let mut g = state().lock().unwrap();
+                    for t in batch.tracks {
+                        if fresh.iter().any(|x| x.id == t.id) {
+                            continue;
+                        }
+                        g.wave_seen.push(t.id.clone());
+                        fresh.push(t);
+                    }
+                    drop(g);
+                    if fresh.len() >= want {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        if fresh.is_empty() {
+            return Err(last_err.unwrap_or_else(|| "волна не дала новых треков".to_string()));
+        }
+    }
+    Ok((fresh, last_qid, last_bid))
+}
+
+/// Load the first batch of «Моя волна» with fresh queue ids, skipping tracks
+/// that were already offered before (the rotor tends to repeat popular hits).
+fn spawn_load_wave() {
+    // Switching to the wave resets playback: a fresh radio queue starts.
+    crate::mci::stop().ok();
+    let token = {
+        let mut g = state().lock().unwrap();
+        g.play_gen = g.play_gen.wrapping_add(1);
+        g.mci_gen = g.play_gen;
+        g.playing = None;
+        g.was_playing = false;
+        g.pending_play = None;
+        g.last_played = None;
+        g.wave_queue_id = String::new();
+        g.wave_batch_id = None;
+        g.wave_loading = true;
+        g.token.clone()
+    };
+    set_status("Загружаю «Мою волну»…");
+    std::thread::spawn(move || {
+        let res = wave_fetch_fresh(&token, 5, 8);
+        let mut g = state().lock().unwrap();
+        g.wave_loading = false;
+        // A newer playlist selection superseded this load — discard the stale result.
+        if g.loading_playlist != Some(WAVE_KIND) {
+            return;
+        }
+        g.loading_playlist = None;
+        match res {
+            Ok((tracks, qid, bid)) => {
+                wave_seen_save(&g);
+                g.tracks = tracks;
+                g.wave_queue_id = qid;
+                g.wave_batch_id = bid;
+                g.tracks_playlist = Some(WAVE_KIND);
+                g.last_played = None;
+                g.list_dirty = true;
+                let n = g.tracks.len();
+                drop(g);
+                set_status(&format!(
+                    "Моя волна: {} свежих треков. Клик по треку — играть, дальше волна пойдёт сама.",
+                    n
+                ));
+            }
+            Err(e) => {
+                drop(g);
+                set_status(&format!("Волна: {}", e));
+            }
+        }
+    });
+}
+
+/// Load the likes cache file into the state (fast, local; no network).
+fn load_likes_cache_into(g: &mut State) {
+    let text = match std::fs::read_to_string(crate::likes_cache_file()) {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+    let v: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+    let tracks = api::tracks_from_json(&v);
+    g.liked_order.clear();
+    g.liked.clear();
+    g.liked_tracks.clear();
+    for t in tracks {
+        if t.id.is_empty() {
+            continue;
+        }
+        g.liked_order.push(t.id.clone());
+        g.liked.insert(t.id.clone());
+        g.liked_tracks.insert(t.id.clone(), t);
+    }
+}
+
+/// Save the likes order + metadata to the local cache file.
+fn likes_cache_save(g: &State) {
+    let arr: Vec<serde_json::Value> = g
+        .liked_order
+        .iter()
+        .filter_map(|id| g.liked_tracks.get(id).map(api::track_to_json))
+        .collect();
+    if let Ok(s) = serde_json::to_string(&serde_json::Value::Array(arr)) {
+        let _ = std::fs::write(crate::likes_cache_file(), s);
+    }
+}
+
+/// Rebuild `tracks` from the cached liked order + metadata (if the likes
+/// playlist is the one on screen). Returns the new track count.
+fn apply_likes_to_state(g: &mut State) -> usize {
+    let mut out = Vec::with_capacity(g.liked_order.len());
+    let mut seen = HashSet::new();
+    for id in &g.liked_order {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if let Some(t) = g.liked_tracks.get(id) {
+            out.push(t.clone());
+        }
+    }
+    let n = out.len();
+    g.tracks = out;
+    g.tracks_playlist = Some(LIKED_KIND);
+    if g.playing.map(|(k, _)| k) == Some(LIKED_KIND) {
+        let found = if g.current_track_id.is_empty() {
+            None
+        } else {
+            g.tracks.iter().position(|t| t.id == g.current_track_id)
+        };
+        g.playing = found.map(|p| (LIKED_KIND, p));
+    }
+    n
+}
+
+/// Load the «♥ Мне нравится» playlist: show the local cache instantly, then
+/// sync with the API in the background (only new tracks are fetched).
+fn spawn_load_liked() {
+    let cached_shown = {
+        let mut g = state().lock().unwrap();
+        if g.liked_order.is_empty() && g.liked_tracks.is_empty() {
+            false
+        } else {
+            let n = apply_likes_to_state(&mut g);
+            g.last_played = None;
+            g.list_dirty = true;
+            g.playlists_dirty = true;
+            if g.loading_playlist == Some(LIKED_KIND) {
+                g.loading_playlist = None;
+            }
+            drop(g);
+            set_status(&format!("«Мне нравится»: {} треков. Обновляю…", n));
+            true
+        }
+    };
+    if !cached_shown {
+        set_status("Загружаю «Мне нравится»…");
+    }
+    spawn_sync_likes(true);
+}
+
+/// Re-read the liked ids from the API and merge them with the local cache.
+/// Metadata is fetched only for ids missing from the cache (chunks in parallel).
+/// The state lock is never held during network calls.
+fn spawn_sync_likes(reload_view: bool) {
+    let (token, uid) = {
+        let mut g = state().lock().unwrap();
+        if g.likes_refreshing {
+            return; // a sync is already running
+        }
+        g.likes_refreshing = true;
+        (g.token.clone(), g.uid.clone())
+    };
+    std::thread::spawn(move || {
+        let ids_res = api::liked_ids(&token, &uid);
+        let ids = match ids_res {
+            Ok(ids) => ids,
+            Err(e) => {
+                let mut g = state().lock().unwrap();
+                g.likes_refreshing = false;
+                if g.loading_playlist == Some(LIKED_KIND) {
+                    g.loading_playlist = None;
+                }
+                if g.tracks_playlist == Some(LIKED_KIND) {
+                    if g.tracks.is_empty() {
+                        drop(g);
+                        set_status(&format!("Мне нравится: {}", e));
+                    } else {
+                        let n = g.tracks.len();
+                        drop(g);
+                        set_status(&format!(
+                            "«Мне нравится»: {} треков (из кеша; сеть: {})",
+                            n, e
+                        ));
+                    }
+                }
+                return;
+            }
+        };
+        // Which ids have no cached metadata yet? (lock held only for the lookup)
+        let missing: Vec<String> = {
+            let g = state().lock().unwrap();
+            ids.iter()
+                .filter(|id| !g.liked_tracks.contains_key(*id))
+                .cloned()
+                .collect()
+        };
+        let fetched: Vec<api::Track> = if missing.is_empty() {
+            Vec::new()
+        } else {
+            api::tracks_by_ids(&token, &missing).unwrap_or_default()
+        };
+        let fetched_count = fetched.len();
+        let mut g = state().lock().unwrap();
+        g.likes_refreshing = false;
+        if g.loading_playlist == Some(LIKED_KIND) {
+            g.loading_playlist = None;
+        }
+        for t in fetched {
+            g.liked_tracks.insert(t.id.clone(), t);
+        }
+        // Keep only metadata of tracks that are still liked.
+        let idset: HashSet<String> = ids.iter().cloned().collect();
+        g.liked_tracks.retain(|k, _| idset.contains(k));
+        let order_changed = g.liked_order != ids;
+        g.liked_order = ids;
+        g.liked = idset;
+        if order_changed || fetched_count > 0 {
+            g.playlists_dirty = true;
+            likes_cache_save(&g);
+        }
+        if g.tracks_playlist == Some(LIKED_KIND) && (reload_view || order_changed || fetched_count > 0) {
+            let n = apply_likes_to_state(&mut g);
+            g.last_played = None;
+            g.list_dirty = true;
+            drop(g);
+            set_status(&format!(
+                "«Мне нравится»: {} треков. Клик по треку — играть.",
+                n
+            ));
+        }
+    });
+}
+
+/// Prefetch the upcoming tracks (planned next + the following ones) into the cache
+/// in the background so transitions and skips are instant.
+/// In shuffle mode the next three random picks are planned once and remembered,
+/// so fetch_next plays exactly the tracks that were prefetched.
+/// In wave mode, when the loaded list is about to run out, the next rotor batch
+/// is fetched in the background and appended.
+/// Does not touch playback state.
+fn prefetch_next(current_id: &str) {
+    let mut work: Vec<(String, api::Track)> = Vec::new();
+    let wave_token: Option<String> = {
+        let mut g = state().lock().unwrap();
+        let Some((kind, idx)) = g.playing else { return };
+        if g.tracks_playlist != Some(kind) {
+            return;
+        }
+        let n = g.tracks.len();
+        if n <= 1 {
+            return;
+        }
+        let shuffle_mode = g.shuffle && kind != WAVE_KIND;
+        let mut idxs: Vec<usize> = Vec::new();
+        if shuffle_mode {
+            // Drop plans that are stale (out of range or equal to the current track).
+            g.planned_queue.retain(|&p| p < n && p != idx);
+            let mut last = *g.planned_queue.last().unwrap_or(&idx);
+            while g.planned_queue.len() < 3 {
+                match shuffle_pick(&mut g, last) {
+                    Some(p) if p != idx && !g.planned_queue.contains(&p) => {
+                        g.planned_queue.push(p);
+                        last = p;
+                    }
+                    _ => break,
+                }
+            }
+            idxs = g.planned_queue.clone();
+        } else {
+            g.planned_queue.clear();
+            // Sequential order: prefetch up to 3 tracks ahead.
+            for k in 1..=3usize {
+                let j = idx + k;
+                if j < n {
+                    idxs.push(j);
+                }
+            }
+        }
+        for ni in idxs {
+            if ni >= n || ni == idx {
+                continue;
+            }
+            let t = g.tracks[ni].clone();
+            if t.id == current_id || crate::cached_track_path(&t.id).is_some() {
+                continue; // already cached, nothing to do
+            }
+            if g.prefetch_inflight.contains(&t.id) {
+                continue;
+            }
+            g.prefetch_inflight.insert(t.id.clone());
+            work.push((g.token.clone(), t));
+        }
+        // Wave: fetch the next rotor batch ahead of time when the list is ending.
+        if kind == WAVE_KIND
+            && !g.wave_loading
+            && g.loading_playlist != Some(WAVE_KIND)
+            && n.saturating_sub(idx) <= 2
+        {
+            g.wave_loading = true;
+            Some(g.token.clone())
+        } else {
+            None
+        }
+    };
+    for (token, t) in work {
+        std::thread::spawn(move || {
+            let _ = crate::prepare_track(&token, &t);
+            let mut g = state().lock().unwrap();
+            g.prefetch_inflight.remove(&t.id);
+        });
+    }
+    if let Some(token) = wave_token {
+        std::thread::spawn(move || {
+            let res = wave_fetch_fresh(&token, 5, 8);
+            let mut g = state().lock().unwrap();
+            g.wave_loading = false;
+            if let Ok((tracks, qid, bid)) = res {
+                if g.tracks_playlist == Some(WAVE_KIND) && g.loading_playlist != Some(WAVE_KIND) {
+                    g.wave_queue_id = qid;
+                    g.wave_batch_id = bid;
+                    let before = g.tracks.len();
+                    for t in tracks {
+                        if !g.tracks.iter().any(|x| x.id == t.id) {
+                            g.tracks.push(t);
+                        }
+                    }
+                    if g.tracks.len() > before {
+                        wave_seen_save(&g);
+                        g.list_dirty = true;
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// If nothing is playing, starts the selected/current track.
+fn spawn_stop() {
+    let mode = crate::mci::mode();
+    if mode == "paused" {
+        match crate::mci::resume() {
+            Ok(()) => {
+                let label = { state().lock().unwrap().current_label.clone() };
+                set_status(&format!("▶ {} | играет", label));
+            }
+            Err(e) => set_status(&format!("Ошибка: {}", e)),
+        }
+        update_stop_button();
+        return;
+    }
+    if mode == "playing" {
+        match crate::mci::pause() {
+            Ok(()) => {
+                let label = { state().lock().unwrap().current_label.clone() };
+                set_status(&format!("⏸ {} | пауза", label));
+            }
+            Err(e) => set_status(&format!("Ошибка: {}", e)),
+        }
+        update_stop_button();
+        return;
+    }
+    // Nothing in MCI: start the current (or selected / first) track.
+    let to_play: Option<(u64, usize, api::Track)> = {
+        let g = state().lock().unwrap();
+        if let Some((kind, idx)) = g.playing {
+            g.tracks.get(idx).cloned().map(|t| (kind, idx, t))
+        } else if let Some((kind, idx)) = g.last_played {
+            g.tracks.get(idx).cloned().map(|t| (kind, idx, t))
+        } else if let Some(kind) = g.tracks_playlist {
+            g.tracks.first().cloned().map(|t| (kind, 0, t))
+        } else {
+            None
+        }
+    };
+    match to_play {
+        Some((kind, idx, t)) => spawn_play(kind, idx, t),
+        None => set_status("▶ Нечего играть — выбери трек в списке."),
+    }
+}
+
+fn update_stop_button() {
+    let h = HWND_STOP.load(Ordering::Relaxed) as HWND;
+    if h.is_null() {
+        return;
+    }
+    let paused = crate::mci::mode() == "paused";
+    let text = if paused { "▶ Играть" } else { "■ Стоп" };
+    let want = {
+        let mut g = state().lock().unwrap();
+        if g.stop_btn_text == text {
+            None
+        } else {
+            g.stop_btn_text = text.to_string();
+            Some(text)
+        }
+    };
+    if let Some(t) = want {
+        let w = wide(t);
+        unsafe { SetWindowTextW(h, w.as_ptr()) };
+    }
+}
+
+
+/// Skip to the next track of the current list (in wave mode — next batch too).
+fn spawn_skip() {
+    let has_playing = { state().lock().unwrap().playing.is_some() };
+    if !has_playing {
+        set_status("Скип: сейчас ничего не играет.");
+        return;
+    }
+    std::thread::spawn(|| match fetch_next() {
+        Some((kind, idx, t)) => spawn_play(kind, idx, t),
+        None => set_status("Скип: это был последний трек списка."),
+    });
+}
+
+fn spawn_play(kind: u64, idx: usize, t: api::Track) {
+    let (token, gen) = {
+        let mut g = state().lock().unwrap();
+        g.play_gen = g.play_gen.wrapping_add(1);
+        g.playing = Some((kind, idx));
+        g.was_playing = false;
+        g.pending_play = None;
+        g.planned_queue.retain(|&p| p != idx);
+        g.current_track_id = t.id.clone();
+        g.current_label = format!("{} — {}", t.artist, t.title);
+        g.current_track = Some(t.clone());
+        (g.token.clone(), g.play_gen)
+    };
+    // Instant start: a fully cached file is queued for the UI thread right away
+    // (no network at all — the timer picks it up on its next tick).
+    if let Some(path) = crate::cached_track_path(&t.id) {
+        let mut g = state().lock().unwrap();
+        if g.play_gen == gen {
+            g.pending_play = Some((gen, path));
+        }
+        return;
+    }
+    set_status(&format!("▶ {} — {} | загрузка…", t.artist, t.title));
+    // Workers only download; they never touch MCI (the device belongs to the UI thread).
+    std::thread::spawn(move || {
+        let prep = crate::prepare_track(&token, &t);
+        match prep {
+            Ok(path) => {
+                let mut g = state().lock().unwrap();
+                if g.play_gen == gen {
+                    g.pending_play = Some((gen, path));
+                }
+            }
+            Err(e) => {
+                let g = state().lock().unwrap();
+                if g.play_gen == gen {
+                    drop(g);
+                    set_status(&format!("Ошибка: {}", e));
+                }
+            }
+        }
+    });
+}
+
+/// Toggle «нравится» for the currently playing track (runs the API call in a worker thread).
+fn spawn_toggle_like() {
+    let (track_id, label, token, uid, is_liked, current_track) = {
+        let g = state().lock().unwrap();
+        (
+            g.current_track_id.clone(),
+            g.current_label.clone(),
+            g.token.clone(),
+            g.uid.clone(),
+            g.liked.contains(&g.current_track_id),
+            g.current_track.clone(),
+        )
+    };
+    if track_id.is_empty() {
+        set_status("Лайк: сейчас ничего не играет — выбери трек.");
+        return;
+    }
+    let target_liked = !is_liked;
+    set_status(&format!(
+        "{}: {} …",
+        if target_liked { "♥ Лайк" } else { "Убираю из лайков" },
+        label
+    ));
+    std::thread::spawn(move || {
+        let res = if target_liked {
+            api::like_track(&token, &uid, &track_id)
+        } else {
+            api::unlike_track(&token, &uid, &track_id)
+        };
+        let mut g = state().lock().unwrap();
+        match res {
+            Ok(()) => {
+                if target_liked {
+                    g.liked.insert(track_id.clone());
+                    if !g.liked_order.iter().any(|x| x == &track_id) {
+                        g.liked_order.insert(0, track_id.clone());
+                    }
+                    if let Some(t) = current_track {
+                        g.liked_tracks.insert(track_id.clone(), t);
+                    }
+                } else {
+                    g.liked.remove(&track_id);
+                    g.liked_order.retain(|x| x != &track_id);
+                    g.liked_tracks.remove(&track_id);
+                }
+                g.playlists_dirty = true;
+                likes_cache_save(&g);
+                if g.tracks_playlist == Some(LIKED_KIND) {
+                    apply_likes_to_state(&mut g);
+                    g.last_played = None;
+                    g.list_dirty = true;
+                }
+                drop(g);
+                set_status(&format!(
+                    "{}: {}",
+                    if target_liked { "♥ В лайках" } else { "Убрано из лайков" },
+                    label
+                ));
+            }
+            Err(e) => {
+                drop(g);
+                set_status(&format!("Лайк: {}", e));
+            }
+        }
+    });
+}
+
+fn update_like_button() {
+    let h = HWND_LIKE.load(Ordering::Relaxed) as HWND;
+    if h.is_null() {
+        return;
+    }
+    let want = {
+        let mut g = state().lock().unwrap();
+        let text = if !g.current_track_id.is_empty() && g.liked.contains(&g.current_track_id) {
+            "♥ В лайках (убрать)".to_string()
+        } else {
+            "♥ Нравится".to_string()
+        };
+        if g.like_btn_text == text {
+            None
+        } else {
+            g.like_btn_text = text.clone();
+            Some(text)
+        }
+    };
+    if let Some(t) = want {
+        let w = wide(&t);
+        unsafe { SetWindowTextW(h, w.as_ptr()) };
+    }
+}
+
+fn update_shuffle_button() {
+    let h = HWND_SHUFFLE.load(Ordering::Relaxed) as HWND;
+    if h.is_null() {
+        return;
+    }
+    let on = state().lock().unwrap().shuffle;
+    let text = if on {
+        "🔀 Случайно: вкл"
+    } else {
+        "🔀 Случайно"
+    };
+    let w = wide(text);
+    unsafe { SetWindowTextW(h, w.as_ptr()) };
+}
+
+/// Pick a random track index from the loaded list (shuffle mode).
+/// Avoids the current track and a few recently played ones so it does not
+/// jump back and forth between the same two tracks.
+fn shuffle_pick(g: &mut State, current: usize) -> Option<usize> {
+    let n = g.tracks.len();
+    if n <= 1 {
+        return None;
+    }
+    let mut picked: Option<usize> = None;
+    for _ in 0..24 {
+        let cand = rand_below(n);
+        if cand != current && !g.shuffle_recent.contains(&cand) {
+            picked = Some(cand);
+            break;
+        }
+    }
+    let cand = match picked {
+        Some(c) => c,
+        None => {
+            let mut c = rand_below(n);
+            if c == current {
+                c = (c + 1) % n;
+            }
+            c
+        }
+    };
+    g.shuffle_recent.push(cand);
+    let keep = g.tracks.len().saturating_sub(1).min(16);
+    if g.shuffle_recent.len() > keep {
+        let extra = g.shuffle_recent.len() - keep;
+        g.shuffle_recent.drain(0..extra);
+    }
+    Some(cand)
+}
+
+/// Pick the track that should play after the current one.
+/// In shuffle mode — a random track of the loaded list.
+/// In wave mode, when the loaded list runs out, fetch fresh rotor batches
+/// (skipping tracks that were already offered) and append them.
+fn fetch_next() -> Option<(u64, usize, api::Track)> {
+    for _attempt in 0..400 {
+        let (kind, token) = {
+            let mut g = state().lock().unwrap();
+            let (kind, idx) = g.playing?;
+            if g.tracks_playlist != Some(kind) {
+                return None; // the list was replaced by another playlist
+            }
+            // Shuffle mode for regular lists (and the likes playlist):
+            // random next track forever, instead of walking the list in order.
+            // The prefetcher plans the next picks, so the planned ones play first.
+            if g.shuffle && kind != WAVE_KIND && g.tracks.len() > 1 {
+                let mut ci: Option<usize> = None;
+                while let Some(p) = g.planned_queue.first().copied() {
+                    g.planned_queue.remove(0);
+                    if p < g.tracks.len() && p != idx {
+                        ci = Some(p);
+                        break;
+                    }
+                }
+                let ci = ci.or_else(|| shuffle_pick(&mut g, idx));
+                if let Some(ci) = ci {
+                    let t = g.tracks[ci].clone();
+                    return Some((kind, ci, t));
+                }
+            }
+            // Sequential order: the next track in the list.
+            let ni = idx + 1;
+            if ni < g.tracks.len() {
+                let t = g.tracks[ni].clone();
+                return Some((kind, ni, t));
+            }
+            if kind != WAVE_KIND {
+                return None;
+            }
+            if g.wave_loading {
+                // The prefetcher is fetching the next rotor batch, wait for it.
+                drop(g);
+                std::thread::sleep(Duration::from_millis(150));
+                continue;
+            }
+            g.wave_loading = true;
+            (kind, g.token.clone())
+        };
+        let res = wave_fetch_fresh(&token, 5, 8);
+        let mut g = state().lock().unwrap();
+        g.wave_loading = false;
+        match res {
+            Ok((tracks, qid, bid)) => {
+                g.wave_queue_id = qid;
+                g.wave_batch_id = bid;
+                let before = g.tracks.len();
+                for t in tracks {
+                    if !g.tracks.iter().any(|x| x.id == t.id) {
+                        g.tracks.push(t);
+                    }
+                }
+                if g.tracks.len() > before {
+                    wave_seen_save(&g);
+                    g.list_dirty = true;
+                    let t = g.tracks[before].clone();
+                    return Some((kind, before, t));
+                }
+                drop(g);
+                // Nothing fresh — try another rotor request.
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Err(e) => {
+                drop(g);
+                set_status(&format!("Волна: {}", e));
+                return None;
+            }
+        }
+    }
+    None
+}
+
+extern "system" fn wnd_proc(_hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_TIMER => {
+                if wparam == ID_TIMER {
+                    // 0. Redraw the track list if a background thread changed it.
+                    {
+                        let mut g = state().lock().unwrap();
+                        if g.list_dirty {
+                            g.list_dirty = false;
+                            fill_tracks(&g);
+                        }
+                        if g.playlists_dirty {
+                            g.playlists_dirty = false;
+                            fill_playlists(&g);
+                        }
+                    }
+                    // 1. Load tracks for the selected playlist, if it changed.
+                    let pl_lb = HWND_PLAYLISTS.load(Ordering::Relaxed) as HWND;
+                    let sel = SendMessageW(pl_lb, LB_GETCURSEL, 0, 0);
+                    if sel >= 0 {
+                        let sel = sel as usize;
+                        let work = {
+                            let mut g = state().lock().unwrap();
+                            let chosen = g.playlists.get(sel).map(|p| p.kind);
+                            match chosen {
+                                Some(kind)
+                                    if g.tracks_playlist != Some(kind)
+                                        && g.loading_playlist != Some(kind) =>
+                                {
+                                    g.loading_playlist = Some(kind);
+                                    Some(kind)
+                                }
+                                _ => None,
+                            }
+                        };
+                        if let Some(kind) = work {
+                            if kind == WAVE_KIND {
+                                spawn_load_wave();
+                            } else if kind == LIKED_KIND {
+                                spawn_load_liked();
+                            } else {
+                                let (title, token, uid) = {
+                                    let g = state().lock().unwrap();
+                                    let title = g
+                                        .playlists
+                                        .iter()
+                                        .find(|p| p.kind == kind)
+                                        .map(|p| p.title.clone())
+                                        .unwrap_or_default();
+                                    (title, g.token.clone(), g.uid.clone())
+                                };
+                                spawn_load_playlist(kind, title, token, uid);
+                            }
+                        }
+                    }
+
+                    // 2. Play the selected track, if the selection changed.
+                    let tr_lb = HWND_TRACKS.load(Ordering::Relaxed) as HWND;
+                    let tsel = SendMessageW(tr_lb, LB_GETCURSEL, 0, 0);
+                    if tsel >= 0 {
+                        let tsel = tsel as usize;
+                        let work = {
+                            let mut g = state().lock().unwrap();
+                            let kind = g.tracks_playlist;
+                            let key = kind.map(|k| (k, tsel));
+                            if key.is_some() && g.last_played != key {
+                                match g.tracks.get(tsel).cloned() {
+                                    Some(t) => {
+                                        g.last_played = key;
+                                        Some((kind.unwrap_or(WAVE_KIND), tsel, t))
+                                    }
+                                    None => None,
+                                }
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((kind, idx, t)) = work {
+                            spawn_play(kind, idx, t);
+                        }
+                    }
+
+                    // 3. MCI lives on the UI thread: stop the old track, start the prepared one,
+                    //    detect its end. (An MCI device opened on another thread answers nothing
+                    //    here — status returns an error — which used to look like "track ended".)
+                    let mut to_stop = false;
+                    let mut start_path: Option<(u64, String)> = None;
+                    {
+                        let mut g = state().lock().unwrap();
+                        if g.play_gen != g.mci_gen {
+                            g.mci_gen = g.play_gen;
+                            g.was_playing = false;
+                            to_stop = true;
+                        }
+                        if let Some((pgen, path)) = g.pending_play.take() {
+                            if pgen == g.play_gen {
+                                start_path = Some((pgen, path));
+                            }
+                        }
+                    }
+                    if to_stop {
+                        crate::mci::stop().ok();
+                    }
+                    if let Some((pgen, path)) = start_path {
+                        match crate::mci::play_file(&path) {
+                            Ok(_) => {
+                                let (label, autosel) = {
+                                    let mut g = state().lock().unwrap();
+                                    let label = g.current_label.clone();
+                                    if g.play_gen == pgen {
+                                        g.was_playing = true;
+                                    }
+                                    // In shuffle mode select the playing row in the list.
+                                    let mut autosel = None;
+                                    if g.shuffle {
+                                        if let Some((k, i)) = g.playing {
+                                            g.last_played = Some((k, i));
+                                            autosel = Some(i);
+                                        }
+                                    }
+                                    (label, autosel)
+                                };
+                                if let Some(idx) = autosel {
+                                    let tr_lb = HWND_TRACKS.load(Ordering::Relaxed) as HWND;
+                                    if !tr_lb.is_null() {
+                                        SendMessageW(tr_lb, LB_SETCURSEL, idx, 0);
+                                    }
+                                }
+                                set_status(&format!("▶ {} | играет", label));
+                                // Prefetch the next track so the transition is instant.
+                                let cur_id = { state().lock().unwrap().current_track_id.clone() };
+                                prefetch_next(&cur_id);
+                            }
+                            Err(e) => set_status(&format!("Ошибка: {}", e)),
+                        }
+                    }
+                    let mode = crate::mci::mode();
+                    let ended = {
+                        let mut g = state().lock().unwrap();
+                        if g.was_playing
+                            && g.mci_gen == g.play_gen
+                            && mode != "playing"
+                            && mode != "paused"
+                        {
+                            g.was_playing = false;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if ended {
+                        std::thread::spawn(|| {
+                            if let Some((kind, idx, t)) = fetch_next() {
+                                spawn_play(kind, idx, t);
+                            }
+                        });
+                    }
+
+                    // 4. Progress line while playing + seek slider position.
+                    let mode_now = crate::mci::mode();
+                    if mode_now == "playing" {
+                        let pos = crate::mci::position_ms();
+                        let len = crate::mci::length_ms();
+                        let dragging = { state().lock().unwrap().dragging_progress };
+                        if !dragging {
+                            show_progress_status(pos, len);
+                            let ph = HWND_PROGRESS.load(Ordering::Relaxed) as HWND;
+                            if !ph.is_null() && len > 0 {
+                                let total_s = (len / 1000) as i32;
+                                SetScrollRange(ph, SB_CTL, 0, total_s.max(1), 1);
+                                SetScrollPos(ph, SB_CTL, ((pos / 1000) as i32).clamp(0, total_s), 1);
+                            }
+                        }
+                    }
+
+                    // 5. Periodically re-read likes so the «♥ Мне нравится» list stays fresh.
+                    let do_refresh = {
+                        let mut g = state().lock().unwrap();
+                        g.tick_count = g.tick_count.wrapping_add(1);
+                        // every 60 ticks = ~15 s (timer runs every 250 ms)
+                        g.tick_count % 60 == 0 && !g.likes_refreshing
+                    };
+                    if do_refresh {
+                        spawn_sync_likes(false);
+                    }
+                    update_like_button();
+                    update_stop_button();
+                }
+            }
+            WM_COMMAND => {
+                let id = (wparam & 0xFFFF) as usize;
+                let code = ((wparam >> 16) & 0xFFFF) as u32;
+                if id == ID_LIKE && code == 0 {
+                    // BN_CLICKED on the like button
+                    spawn_toggle_like();
+                } else if id == ID_SKIP && code == 0 {
+                    // BN_CLICKED on the skip button
+                    spawn_skip();
+                } else if id == ID_SHUFFLE && code == 0 {
+                    // BN_CLICKED on the shuffle toggle
+                    let on = {
+                        let mut g = state().lock().unwrap();
+                        g.shuffle = !g.shuffle;
+                        g.shuffle_recent.clear();
+                        g.planned_queue.clear();
+                        g.shuffle
+                    };
+                    update_shuffle_button();
+                    set_status(if on {
+                        "🔀 Случайно: вкл. Следующий трек — случайный из списка."
+                    } else {
+                        "🔀 Случайно: выкл. Треки идут по порядку."
+                    });
+                } else if id == ID_STOP && code == 0 {
+                    // BN_CLICKED on the stop button
+                    spawn_stop();
+                }
+            }
+            WM_HSCROLL => {
+                let vh = HWND_VOLUME.load(Ordering::Relaxed) as HWND;
+                let ph = HWND_PROGRESS.load(Ordering::Relaxed) as HWND;
+                if lparam as HWND == vh && !vh.is_null() {
+                    let code = (wparam & 0xFFFF) as u32;
+                    // For a scrollbar control, the thumb position for SB_THUMBTRACK /
+                    // SB_THUMBPOSITION is in the HIGH WORD of wParam.
+                    let thumb = ((wparam >> 16) & 0xFFFF) as i32;
+                    let cur = GetScrollPos(vh, SB_CTL);
+                    let pos = match code {
+                        0 => cur - 1,                                            // SB_LINELEFT
+                        1 => cur + 1,                                            // SB_LINERIGHT
+                        2 => cur - 10,                                           // SB_PAGELEFT
+                        3 => cur + 10,                                           // SB_PAGERIGHT
+                        4 | 5 => thumb,                                          // SB_THUMBPOSITION / SB_THUMBTRACK
+                        6 => 0,                                                  // SB_LEFT
+                        7 => 100,                                                // SB_RIGHT
+                        _ => cur,                                                // SB_ENDSCROLL
+                    };
+                    let pos = pos.clamp(0, 100);
+                    SetScrollPos(vh, SB_CTL, pos, 1);
+                    apply_gui_volume(pos as u16);
+                } else if lparam as HWND == ph && !ph.is_null() {
+                    let code = (wparam & 0xFFFF) as u32;
+                    let thumb = ((wparam >> 16) & 0xFFFF) as i32;
+                    let cur = GetScrollPos(ph, SB_CTL);
+                    let len = crate::mci::length_ms();
+                    let total_s = (len / 1000) as i32;
+                    if total_s <= 0 {
+                        return 0; // nothing is playing
+                    }
+                    let seek_to_s = |target: i32| {
+                        let target = target.clamp(0, total_s);
+                        SetScrollPos(ph, SB_CTL, target, 1);
+                        let ms = (target as u64) * 1000;
+                        crate::mci::seek_to(ms).ok();
+                        show_progress_status(ms, len);
+                    };
+                    match code {
+                        0 => seek_to_s(cur - 5),   // SB_LINELEFT: -5 s
+                        1 => seek_to_s(cur + 5),   // SB_LINERIGHT: +5 s
+                        2 => seek_to_s(cur - 30),  // SB_PAGELEFT: -30 s
+                        3 => seek_to_s(cur + 30),  // SB_PAGERIGHT: +30 s
+                        5 => {
+                            // SB_THUMBTRACK: drag preview only — seek once on release
+                            state().lock().unwrap().dragging_progress = true;
+                            let target = thumb.clamp(0, total_s);
+                            SetScrollPos(ph, SB_CTL, target, 1);
+                            show_progress_status((target as u64) * 1000, len);
+                        }
+                        4 => {
+                            // SB_THUMBPOSITION: thumb released
+                            state().lock().unwrap().dragging_progress = false;
+                            seek_to_s(thumb);
+                        }
+                        6 => seek_to_s(0),         // SB_LEFT
+                        7 => seek_to_s(total_s),   // SB_RIGHT
+                        8 => {
+                            // SB_ENDSCROLL: if a drag ended without THUMBPOSITION, commit it
+                            let dragging = {
+                                let mut g = state().lock().unwrap();
+                                let d = g.dragging_progress;
+                                g.dragging_progress = false;
+                                d
+                            };
+                            if dragging {
+                                seek_to_s(GetScrollPos(ph, SB_CTL));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            WM_DESTROY => {
+                crate::mci::stop().ok();
+                PostQuitMessage(0);
+            }
+            _ => return DefWindowProcW(_hwnd, msg, wparam, lparam),
+        }
+    }
+    0
+}
+
+pub fn run(token: &str) -> Result<(), String> {
+    let (uid, login) = api::account(token)?;
+    let pls = api::playlists(token, &uid)?;
+
+    let mut all = Vec::with_capacity(pls.len() + 2);
+    all.push(api::Playlist {
+        kind: WAVE_KIND,
+        title: "Моя волна ∞".to_string(),
+        count: 0,
+    });
+    all.push(api::Playlist {
+        kind: LIKED_KIND,
+        title: "♥ Мне нравится".to_string(),
+        count: 0,
+    });
+    all.extend(pls);
+
+    let st = Arc::new(Mutex::new(State {
+        token: token.to_string(),
+        uid,
+        playlists: all,
+        tracks: Vec::new(),
+        tracks_playlist: None,
+        loading_playlist: None,
+        last_played: None,
+        current_label: String::new(),
+        current_track_id: String::new(),
+        liked: HashSet::new(),
+        liked_order: Vec::new(),
+        liked_tracks: HashMap::new(),
+        current_track: None,
+        like_btn_text: String::new(),
+        likes_refreshing: false,
+        playlists_dirty: false,
+        dragging_progress: false,
+        tick_count: 0,
+        wave_queue_id: String::new(),
+        wave_batch_id: None,
+        wave_loading: false,
+        wave_seen: Vec::new(),
+        play_gen: 0,
+        shuffle: false,
+        shuffle_recent: Vec::new(),
+        mci_gen: 0,
+        pending_play: None,
+        prefetch_inflight: HashSet::new(),
+        planned_queue: Vec::new(),
+        stop_btn_text: String::new(),
+        playing: None,
+        was_playing: false,
+        list_dirty: false,
+    }));
+    let _ = STATE.set(st);
+
+    unsafe {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        let class_name = wide("ym_rs_gui");
+        let big_icon = LoadImageW(
+            hinst,
+            1 as *const u16,
+            1, // IMAGE_ICON
+            GetSystemMetrics(11), // SM_CXICON
+            GetSystemMetrics(12), // SM_CYICON
+            0,
+        );
+        let small_icon = LoadImageW(
+            hinst,
+            1 as *const u16,
+            1, // IMAGE_ICON
+            GetSystemMetrics(49), // SM_CXSMICON
+            GetSystemMetrics(50), // SM_CYSMICON
+            0,
+        );
+        let wc = WNDCLASSEXW {
+            cb_size: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            wnd_proc: Some(wnd_proc),
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance: hinst,
+            icon: big_icon,
+            cursor: LoadCursorW(std::ptr::null_mut(), 32512 as *const u16), // IDC_ARROW
+            background: (5 + 1) as *mut c_void,                             // COLOR_WINDOW + 1
+            menu_name: std::ptr::null(),
+            class_name: class_name.as_ptr(),
+            small_icon,
+        };
+        if RegisterClassExW(&wc) == 0 {
+            return Err(format!("RegisterClassEx failed: {}", GetLastError()));
+        }
+
+        let title = wide(&format!("ym-rs — Яндекс Музыка — {}", login));
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            title.as_ptr(),
+            0x00CF_0000, // WS_OVERLAPPEDWINDOW
+            100,
+            100,
+            760,
+            720,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinst,
+            std::ptr::null_mut(),
+        );
+        if hwnd.is_null() {
+            return Err(format!("CreateWindowEx failed: {}", GetLastError()));
+        }
+
+        const LISTBOX_STYLE: u32 = 0x50A0_0001 | 0x0010_0000; // WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|WS_VSCROLL|WS_BORDER|WS_HSCROLL
+
+        let pl = CreateWindowExW(
+            0x200, // WS_EX_CLIENTEDGE
+            wide("LISTBOX").as_ptr(),
+            std::ptr::null(),
+            LISTBOX_STYLE,
+            10,
+            10,
+            320,
+            540,
+            hwnd,
+            ID_PLAYLISTS as *mut c_void,
+            hinst,
+            std::ptr::null_mut(),
+        );
+        HWND_PLAYLISTS.store(pl as isize, Ordering::Relaxed);
+
+        let tr = CreateWindowExW(
+            0x200,
+            wide("LISTBOX").as_ptr(),
+            std::ptr::null(),
+            LISTBOX_STYLE,
+            340,
+            10,
+            400,
+            540,
+            hwnd,
+            ID_TRACKS as *mut c_void,
+            hinst,
+            std::ptr::null_mut(),
+        );
+        HWND_TRACKS.store(tr as isize, Ordering::Relaxed);
+
+        let stat = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide("Загрузка…").as_ptr(),
+            0x5000_0000, // WS_CHILD|WS_VISIBLE
+            10,
+            560,
+            730,
+            20,
+            hwnd,
+            ID_STATUS as *mut c_void,
+            hinst,
+            std::ptr::null_mut(),
+        );
+        HWND_STATUS.store(stat as isize, Ordering::Relaxed);
+
+        // Volume control: scrollbar as a slider 0..100 + label.
+        let vol = CreateWindowExW(
+            0,
+            wide("SCROLLBAR").as_ptr(),
+            std::ptr::null(),
+            0x5000_0000 | 0x0000_0000, // WS_CHILD|WS_VISIBLE (horizontal)
+            10,
+            590,
+            200,
+            20,
+            hwnd,
+            ID_VOLUME as *mut c_void,
+            hinst,
+            std::ptr::null_mut(),
+        );
+        HWND_VOLUME.store(vol as isize, Ordering::Relaxed);
+        SetScrollRange(vol, SB_CTL, 0, 100, 0);
+        let start_vol = crate::load_volume();
+        SetScrollPos(vol, SB_CTL, start_vol as i32, 1);
+        let vlab = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide(&format!("Громкость: {}%", start_vol)).as_ptr(),
+            0x5000_0000,
+            220,
+            590,
+            520,
+            20,
+            hwnd,
+            ID_VOLLABEL as *mut c_void,
+            hinst,
+            std::ptr::null_mut(),
+        );
+        HWND_VOLLABEL.store(vlab as isize, Ordering::Relaxed);
+        crate::mci::set_volume(start_vol);
+
+        // Seek slider: scrollbar 0..track length (seconds).
+        let prog = CreateWindowExW(
+            0,
+            wide("SCROLLBAR").as_ptr(),
+            std::ptr::null(),
+            0x5000_0000, // WS_CHILD|WS_VISIBLE (horizontal)
+            10,
+            616,
+            730,
+            20,
+            hwnd,
+            ID_PROGRESS as *mut c_void,
+            hinst,
+            std::ptr::null_mut(),
+        );
+        HWND_PROGRESS.store(prog as isize, Ordering::Relaxed);
+        SetScrollRange(prog, SB_CTL, 0, 1, 0);
+        SetScrollPos(prog, SB_CTL, 0, 1);
+
+        // «Нравится» button: toggles the liked state of the currently playing track.
+        let like_btn = CreateWindowExW(
+            0,
+            wide("BUTTON").as_ptr(),
+            wide("♥ Нравится").as_ptr(),
+            0x5001_0000, // WS_CHILD|WS_VISIBLE|WS_TABSTOP, BS_PUSHBUTTON
+            10,
+            646,
+            180,
+            28,
+            hwnd,
+            ID_LIKE as *mut c_void,
+            hinst,
+            std::ptr::null_mut(),
+        );
+        HWND_LIKE.store(like_btn as isize, Ordering::Relaxed);
+
+        // «Следующий» button: skip to the next track.
+        let skip_btn = CreateWindowExW(
+            0,
+            wide("BUTTON").as_ptr(),
+            wide("⏭ Следующий").as_ptr(),
+            0x5001_0000, // WS_CHILD|WS_VISIBLE|WS_TABSTOP, BS_PUSHBUTTON
+            200,
+            646,
+            180,
+            28,
+            hwnd,
+            ID_SKIP as *mut c_void,
+            hinst,
+            std::ptr::null_mut(),
+        );
+        HWND_SKIP.store(skip_btn as isize, Ordering::Relaxed);
+
+        // «Случайно» button: toggle shuffle mode (random next track in the list).
+        let shuffle_btn = CreateWindowExW(
+            0,
+            wide("BUTTON").as_ptr(),
+            wide("🔀 Случайно").as_ptr(),
+            0x5001_0000, // WS_CHILD|WS_VISIBLE|WS_TABSTOP, BS_PUSHBUTTON
+            390,
+            646,
+            180,
+            28,
+            hwnd,
+            ID_SHUFFLE as *mut c_void,
+            hinst,
+            std::ptr::null_mut(),
+        );
+        HWND_SHUFFLE.store(shuffle_btn as isize, Ordering::Relaxed);
+
+        // «Стоп» button: stop playback completely.
+        let stop_btn = CreateWindowExW(
+            0,
+            wide("BUTTON").as_ptr(),
+            wide("■ Стоп").as_ptr(),
+            0x5001_0000, // WS_CHILD|WS_VISIBLE|WS_TABSTOP, BS_PUSHBUTTON
+            580,
+            646,
+            160,
+            28,
+            hwnd,
+            ID_STOP as *mut c_void,
+            hinst,
+            std::ptr::null_mut(),
+        );
+        HWND_STOP.store(stop_btn as isize, Ordering::Relaxed);
+
+        // Load the likes from the local cache immediately (no network), then sync
+        // with the API in the background: only new tracks are fetched.
+        {
+            let mut g = state().lock().unwrap();
+            load_likes_cache_into(&mut g);
+            if !g.liked_order.is_empty() {
+                g.playlists_dirty = true;
+            }
+            // Wave "already offered" journal (so the wave keeps giving new tracks).
+            if let Ok(text) = std::fs::read_to_string(crate::wave_seen_file()) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(arr) = v.as_array() {
+                        g.wave_seen = arr
+                            .iter()
+                            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                            .collect();
+                    }
+                }
+            }
+        }
+        spawn_sync_likes(false);
+
+        ShowWindow(hwnd, 1);
+        UpdateWindow(hwnd);
+        SetTimer(hwnd, ID_TIMER, 250, std::ptr::null());
+
+        {
+            let guard = state().lock().unwrap();
+            fill_playlists(&guard);
+            set_status(&format!(
+                "Аккаунт: {}. Сверху — «Моя волна», ниже плейлисты.",
+                login
+            ));
+        }
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
