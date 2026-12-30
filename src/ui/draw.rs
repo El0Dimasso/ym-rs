@@ -232,10 +232,20 @@ pub struct TonearmSkin {
 
 /// Порядок скинов = порядок переключения стрелками. id должны совпадать с теми,
 /// что проверяет store.rs (tonearm_skin).
-pub const TONEARM_SKINS: [TonearmSkin; 3] = [
-    TonearmSkin { id: "chrome",  title: "Хром",     png: include_bytes!("../../assets/vinyl/tonearm.png"),         w: 384.0, h: 960.0,  pivot: (192.0, 168.0), arm_len: 698.666, alpha0_deg: 91.575 },
-    TonearmSkin { id: "classic", title: "Классика", png: include_bytes!("../../assets/vinyl/tonearm-classic.png"), w: 384.0, h: 960.0,  pivot: (192.0, 168.0), arm_len: 698.666, alpha0_deg: 91.575 },
-    TonearmSkin { id: "photo",   title: "Фото",     png: include_bytes!("../../assets/vinyl/tonearm-photo.png"),   w: 432.0, h: 1301.0, pivot: (201.0, 300.0), arm_len: 698.666, alpha0_deg: 90.0 },
+pub const TONEARM_SKINS: [TonearmSkin; 13] = [
+    TonearmSkin { id: "chrome",    title: "Хром",          png: include_bytes!("../../assets/vinyl/tonearm.png"),            w: 384.0, h: 960.0,  pivot: (192.0, 168.0), arm_len: 698.666, alpha0_deg: 91.575 },
+    TonearmSkin { id: "classic",   title: "Классик",       png: include_bytes!("../../assets/vinyl/tonearm-classic.png"),    w: 384.0, h: 960.0,  pivot: (192.0, 168.0), arm_len: 698.666, alpha0_deg: 91.575 },
+    TonearmSkin { id: "photo",     title: "Фото",          png: include_bytes!("../../assets/vinyl/tonearm-photo.png"),      w: 432.0, h: 1301.0, pivot: (201.0, 300.0), arm_len: 698.666, alpha0_deg: 90.0 },
+    TonearmSkin { id: "crystal",   title: "Хрусталь",      png: include_bytes!("../../assets/vinyl/tonearm-crystal.png"),    w: 768.0, h: 1920.0, pivot: (384.0, 336.0), arm_len: 1397.333, alpha0_deg: 91.575 },
+    TonearmSkin { id: "gold",      title: "Золото",        png: include_bytes!("../../assets/vinyl/tonearm-gold.png"),       w: 768.0, h: 1920.0, pivot: (384.0, 336.0), arm_len: 1397.333, alpha0_deg: 91.575 },
+    TonearmSkin { id: "woodbrass", title: "Орех и латунь", png: include_bytes!("../../assets/vinyl/tonearm-woodbrass.png"),  w: 768.0, h: 1920.0, pivot: (384.0, 336.0), arm_len: 1397.333, alpha0_deg: 91.575 },
+    TonearmSkin { id: "neon",      title: "Неон",          png: include_bytes!("../../assets/vinyl/tonearm-neon.png"),       w: 768.0, h: 1920.0, pivot: (384.0, 336.0), arm_len: 1397.333, alpha0_deg: 91.575 },
+    TonearmSkin { id: "newyear",   title: "Новогодний",    png: include_bytes!("../../assets/vinyl/tonearm-newyear.png"),    w: 768.0, h: 1920.0, pivot: (384.0, 336.0), arm_len: 1397.333, alpha0_deg: 91.575 },
+    TonearmSkin { id: "moon",      title: "Лунное серебро", png: include_bytes!("../../assets/vinyl/tonearm-moon.png"),     w: 768.0, h: 1920.0, pivot: (384.0, 336.0), arm_len: 1397.333, alpha0_deg: 91.575 },
+    TonearmSkin { id: "sakura",    title: "Сакура",        png: include_bytes!("../../assets/vinyl/tonearm-sakura.png"),     w: 768.0, h: 1920.0, pivot: (384.0, 336.0), arm_len: 1397.333, alpha0_deg: 91.575 },
+    TonearmSkin { id: "steampunk", title: "Стимпанк",      png: include_bytes!("../../assets/vinyl/tonearm-steampunk.png"),  w: 768.0, h: 1920.0, pivot: (384.0, 336.0), arm_len: 1397.333, alpha0_deg: 91.575 },
+    TonearmSkin { id: "space",     title: "Комета",        png: include_bytes!("../../assets/vinyl/tonearm-space.png"),      w: 768.0, h: 1920.0, pivot: (384.0, 336.0), arm_len: 1397.333, alpha0_deg: 91.575 },
+    TonearmSkin { id: "carbon",    title: "Карбон",        png: include_bytes!("../../assets/vinyl/tonearm-carbon.png"),     w: 768.0, h: 1920.0, pivot: (384.0, 336.0), arm_len: 1397.333, alpha0_deg: 91.575 },
 ];
 
 /// Индекс скина по id; неизвестный/пустой id → 0 (chrome).
@@ -273,11 +283,8 @@ unsafe fn sh_create_mem_stream(init: *const u8, size: u32) -> *mut c_void {
 /// декодирования → None, тогда оверлей рисует процедурный запасной тонарм.
 /// The bitmap lives until the process exits.
 pub fn tonearm_bitmap(skin: usize) -> Option<usize> {
-    static BMPS: [std::sync::OnceLock<usize>; 3] = [
-        std::sync::OnceLock::new(),
-        std::sync::OnceLock::new(),
-        std::sync::OnceLock::new(),
-    ];
+    static BMPS: [std::sync::OnceLock<usize>; TONEARM_SKINS.len()] =
+        [const { std::sync::OnceLock::new() }; TONEARM_SKINS.len()];
     let def = TONEARM_SKINS.get(skin)?;
     let handle = *BMPS[skin].get_or_init(|| {
         startup();

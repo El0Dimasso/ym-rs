@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 384 960" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"><defs>
+    <linearGradient id="ne-dark" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#101116"/><stop offset=".4" stop-color="#282a33"/><stop offset=".65" stop-color="#1a1b22"/><stop offset="1" stop-color="#0a0b0e"/></linearGradient>
+    <linearGradient id="ne-pink" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff2d95"/><stop offset=".5" stop-color="#ff8ad9"/><stop offset="1" stop-color="#ff2d95"/></linearGradient>
+    <linearGradient id="ne-cyan" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#22d3ee"/><stop offset=".5" stop-color="#9df9ff"/><stop offset="1" stop-color="#22d3ee"/></linearGradient>
+    <filter id="ne-glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="5"/></filter>
+    <filter id="ne-glow2" x="-120%" y="-120%" width="340%" height="340%"><feGaussianBlur stdDeviation="14"/></filter>
+  </defs><g>
+    <ellipse cx="125" cy="360" rx="90" ry="280" fill="#ff2d95" opacity=".22" filter="url(#ne-glow2)"/>
+    <ellipse cx="265" cy="620" rx="80" ry="260" fill="#22d3ee" opacity=".20" filter="url(#ne-glow2)"/>
+    <!-- plate -->
+    <circle cx="192" cy="168" r="114" fill="#0b0c11" stroke="#2c2f3b" stroke-width="3"/>
+    <circle cx="192" cy="168" r="98" fill="none" stroke="#ff3da6" stroke-width="5" filter="url(#ne-glow)" opacity=".9"/>
+    <circle cx="192" cy="168" r="98" fill="none" stroke="#ff7ad9" stroke-width="2.4"/>
+    <circle cx="192" cy="168" r="80" fill="none" stroke="#38e8ff" stroke-width="5" filter="url(#ne-glow)" opacity=".9"/>
+    <circle cx="192" cy="168" r="80" fill="none" stroke="#a5f7ff" stroke-width="2.2"/>
+    <circle cx="192" cy="168" r="58" fill="#14151c" stroke="#343744" stroke-width="2"/>
+    <!-- counterweight -->
+    <rect x="150" y="16" width="84" height="114" rx="16" fill="url(#ne-dark)" stroke="#3a3d4a" stroke-width="2"/>
+    <rect x="158" y="22" width="68" height="7" rx="3.5" fill="#ff3da6" filter="url(#ne-glow)" opacity=".95"/>
+    <rect x="158" y="22" width="68" height="4" rx="2" fill="#ffc2ea"/>
+    <rect x="158" y="116" width="68" height="6" rx="3" fill="#38e8ff" filter="url(#ne-glow)" opacity=".9"/>
+    <rect x="158" y="116" width="68" height="3.4" rx="1.7" fill="#c8fbff"/>
+    <!-- tube -->
+    <path d="M192 168 L192 748 L173 862" fill="none" stroke="#05060a" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M192 168 L192 748 L173 862" fill="none" stroke="#1e2029" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M192 168 L192 748 L173 862" fill="none" stroke="url(#ne-dark)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- pink neon left -->
+    <path d="M176 196 L176 740 L164 800" fill="none" stroke="#ff2d95" stroke-width="7" stroke-linecap="round" filter="url(#ne-glow)"/>
+    <path d="M176 196 L176 740 L164 800" fill="none" stroke="#ff7ad9" stroke-width="2.6" stroke-linecap="round"/>
+    <!-- cyan neon right -->
+    <path d="M208 196 L208 740 L182 846" fill="none" stroke="#22d3ee" stroke-width="7" stroke-linecap="round" filter="url(#ne-glow)"/>
+    <path d="M208 196 L208 740 L182 846" fill="none" stroke="#a5f7ff" stroke-width="2.6" stroke-linecap="round"/>
+    <!-- clamps -->
+    <g fill="#3a3d4a" stroke="#0a0b0e" stroke-width="1"><rect x="168" y="300" width="48" height="10" rx="4"/><rect x="168" y="452" width="48" height="10" rx="4"/><rect x="168" y="600" width="48" height="10" rx="4"/></g>
+    <!-- pivot -->
+    <circle cx="192" cy="168" r="52" fill="#101117" stroke="#2b2e3a" stroke-width="2.5"/>
+    <circle cx="192" cy="168" r="36" fill="none" stroke="#ff3da6" stroke-width="4.5" filter="url(#ne-glow)"/>
+    <circle cx="192" cy="168" r="36" fill="none" stroke="#ff8ad9" stroke-width="2"/>
+    <circle cx="192" cy="168" r="12" fill="#38e8ff" filter="url(#ne-glow)"/>
+    <circle cx="192" cy="168" r="7" fill="#c8fbff"/>
+    <!-- headshell -->
+    <g transform="rotate(10 190 800)">
+      <polygon points="160,744 224,744 233,772 221,862 164,868 152,790" fill="#14151c" stroke="#3c4050" stroke-width="2.4"/>
+      <line x1="170" y1="772" x2="216" y2="772" stroke="#38e8ff" stroke-width="6" stroke-linecap="round" filter="url(#ne-glow)"/>
+      <line x1="170" y1="772" x2="216" y2="772" stroke="#c8fbff" stroke-width="2.4" stroke-linecap="round"/>
+      <line x1="166" y1="838" x2="218" y2="838" stroke="#ff3da6" stroke-width="5" stroke-linecap="round" filter="url(#ne-glow)" opacity=".9"/>
+      <line x1="166" y1="838" x2="218" y2="838" stroke="#ffc2ea" stroke-width="2" stroke-linecap="round"/>
+      <path d="M168 852 l-9 9" stroke="#c8fbff" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <circle cx="159" cy="860" r="11" fill="#7df9ff" opacity=".5" filter="url(#ne-glow)"/>
+    <circle cx="159" cy="860" r="4.4" fill="#f2feff"/></g></svg>

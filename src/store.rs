@@ -543,7 +543,7 @@ pub fn settings_from_json(v: &Value) -> Settings {
         tonearm_skin: v
             .get("tonearm_skin")
             .and_then(|x| x.as_str())
-            .filter(|s| matches!(*s, "chrome" | "classic" | "photo"))
+            .filter(|s| crate::ui::draw::TONEARM_SKINS.iter().any(|k| k.id == *s))
             .unwrap_or("chrome")
             .to_string(),
         mini_size: v
@@ -988,7 +988,7 @@ mod tests {
         let old = serde_json::from_str::<serde_json::Value>(r#"{"close_to_tray":true,"cache_limit_mb":3072}"#).unwrap();
         assert!(!settings_from_json(&old).ai_wave.enabled);
         // Скин тонарма: валидные id читаются и пишутся, старые/битые → chrome.
-        for id in ["chrome", "classic", "photo"] {
+        for id in ["chrome", "classic", "photo", "gold", "carbon", "newyear"] {
             let v = serde_json::json!({ "tonearm_skin": id });
             assert_eq!(settings_from_json(&v).tonearm_skin, id);
         }

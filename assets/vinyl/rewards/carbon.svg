@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 384 960" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"><defs>
+    <pattern id="cb-weave" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="14" height="14" fill="#1a1b20"/>
+      <rect x="0" y="0" width="7" height="7" fill="#3a3d47"/><rect x="7" y="7" width="7" height="7" fill="#33363f"/>
+      <rect x="0" y="7" width="7" height="7" fill="#0b0c0f"/><rect x="7" y="0" width="7" height="7" fill="#0e0f13"/>
+      <rect x="0" y="0" width="7" height="2" fill="#5a5f6e" opacity=".7"/><rect x="7" y="7" width="7" height="2" fill="#5a5f6e" opacity=".6"/>
+    </pattern>
+    <linearGradient id="cb-face" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#26282f"/><stop offset=".5" stop-color="#141519"/><stop offset="1" stop-color="#090a0c"/></linearGradient>
+    <linearGradient id="cb-red" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#9c1f24"/><stop offset=".4" stop-color="#ff6b6b"/><stop offset=".6" stop-color="#ff8a8a"/><stop offset="1" stop-color="#a8252a"/></linearGradient>
+    <linearGradient id="cb-metal" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e6e9ef"/><stop offset=".5" stop-color="#8b92a0"/><stop offset="1" stop-color="#4a4f5c"/></linearGradient>
+    <linearGradient id="cb-shade" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#000" stop-opacity=".55"/><stop offset=".35" stop-color="#fff" stop-opacity=".14"/><stop offset=".55" stop-color="#fff" stop-opacity=".05"/><stop offset="1" stop-color="#000" stop-opacity=".6"/></linearGradient>
+    <filter id="cb-blur" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="12"/></filter>
+  </defs><g>
+    <ellipse cx="192" cy="460" rx="120" ry="380" fill="#9aa7ff" opacity=".07" filter="url(#cb-blur)"/>
+    <ellipse cx="224" cy="520" rx="36" ry="340" fill="#000" opacity=".5" filter="url(#cb-blur)"/>
+    <!-- plate -->
+    <circle cx="192" cy="168" r="114" fill="url(#cb-face)" stroke="#343741" stroke-width="3.5"/>
+    <circle cx="192" cy="168" r="98" fill="none" stroke="url(#cb-red)" stroke-width="2.2" opacity=".9"/>
+    <circle cx="192" cy="168" r="90" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="3"/>
+    <circle cx="192" cy="168" r="74" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="2"/>
+    <g fill="#2a2c33" stroke="#565b68" stroke-width="1.2"><circle cx="251.4" cy="227.4" r="4.4"/><circle cx="132.6" cy="227.4" r="4.4"/><circle cx="132.6" cy="108.6" r="4.4"/><circle cx="251.4" cy="108.6" r="4.4"/></g>
+    <!-- counterweight -->
+    <rect x="150" y="16" width="84" height="114" rx="14" fill="url(#cb-weave)" stroke="#343741" stroke-width="2.2"/>
+    <rect x="150" y="16" width="84" height="114" rx="14" fill="url(#cb-shade)"/>
+    <rect x="150" y="34" width="84" height="8" fill="url(#cb-red)"/>
+    <rect x="150" y="110" width="84" height="8" fill="url(#cb-red)"/>
+    <line x1="162" y1="26" x2="162" y2="122" stroke="#fff" stroke-width="3" opacity=".18" stroke-linecap="round"/>
+    <!-- tapered carbon blade -->
+    <polygon points="170,168 214,168 204,600 199,752 185,752 180,600" fill="url(#cb-weave)" stroke="#4a4e5a" stroke-width="2.6" stroke-linejoin="round"/>
+    <polygon points="170,168 214,168 204,600 199,752 185,752 180,600" fill="url(#cb-shade)"/>
+    <line x1="205" y1="196" x2="194" y2="736" stroke="url(#cb-red)" stroke-width="5" stroke-linecap="round"/>
+    <path d="M185 748 L178 862" fill="none" stroke="#343741" stroke-width="20" stroke-linecap="round"/>
+    <path d="M185 748 L178 862" fill="none" stroke="url(#cb-weave)" stroke-width="14" stroke-linecap="round"/>
+    <path d="M182 756 L176 854" fill="none" stroke="url(#cb-red)" stroke-width="3" stroke-linecap="round" opacity=".9"/>
+    <!-- pivot: hex nut -->
+    <circle cx="192" cy="168" r="56" fill="#101114" stroke="#3a3d47" stroke-width="3"/>
+    <polygon points="192,126 224,144 224,184 192,202 160,184 160,144" fill="url(#cb-metal)" stroke="#343741" stroke-width="2"/>
+    <circle cx="192" cy="164" r="18" fill="#15161a" stroke="#4a4e5a" stroke-width="2"/>
+    <g stroke="#4a4e5a" stroke-width="3" stroke-linecap="round"><line x1="192" y1="152" x2="192" y2="164"/><line x1="202" y1="170" x2="192" y2="164"/><line x1="182" y1="170" x2="192" y2="164"/></g>
+    <!-- headshell -->
+    <g transform="rotate(10 190 800)">
+      <polygon points="160,744 224,744 232,774 220,862 162,868 152,792" fill="url(#cb-weave)" stroke="#3a3d47" stroke-width="2.6" stroke-linejoin="round"/>
+      <polygon points="160,744 224,744 232,774 220,862 162,868 152,792" fill="url(#cb-shade)"/>
+      <polyline points="166,768 206,768 216,782" fill="none" stroke="url(#cb-red)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="172" y="800" width="38" height="6" rx="3" fill="#fff" opacity=".16"/>
+      <path d="M168 852 l-9 10" stroke="#d6dae4" stroke-width="3.2" stroke-linecap="round"/>
+    </g>
+    <circle cx="160" cy="862" r="4.2" fill="#e6e9ef"/></g></svg>

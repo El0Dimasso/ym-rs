@@ -2,7 +2,8 @@
 
 use crate::api;
 use super::anim;
-use super::draw::{Font, G, TextFlags};
+use super::draw::{self, Font, G, TextFlags};
+use crate::rewards;
 use super::icons::{self, Icon};
 use super::input;
 use super::sound_page;
@@ -63,6 +64,9 @@ pub fn paint(app: &mut App, g: &G) {
     }
     if vinyl_overlay {
         paint_vinyl_overlay(app, g, &l);
+        if app.tonearm_catalog_open || app.tonearm_catalog_t > 0.001 {
+            paint_tonearm_catalog(app, g);
+        }
         if perf {
             super::perf_log(
                 app,
@@ -3978,6 +3982,34 @@ fn paint_vinyl_overlay(app: &mut App, g: &G, l: &Layout) {
     g.fill_gdi(Rect::new(0, 0, w, h), theme::BG);
     app.hits.add(Rect::new(0, 0, w, h), Hit::VinylClose);
 
+    // Кнопка «Скины» у верхнего края: зона наведения + выезжающая плашка.
+    if app.vinyl_open && !app.tonearm_catalog_open {
+        app.hits.add(Rect::new(0, 0, w, s(64, dpi)), Hit::VinylSkinsZone);
+        let bw = s(132, dpi);
+        let bh = s(34, dpi);
+        let skins_vis = anim::hover_amount(
+            app.vinyl_skins_ui,
+            app.vinyl_skins_ui_since.map(|t| t.elapsed().as_secs_f32() * 1000.0),
+        ) * te;
+        let btn = Rect::new(
+            (w - bw) / 2,
+            s(10, dpi) - ((1.0 - skins_vis) * s(28, dpi) as f32).round() as i32,
+            bw,
+            bh,
+        );
+        app.hits.add(btn, Hit::VinylSkinsBtn);
+        if skins_vis > 0.01 {
+            let hov = app.hover_amt(&Hit::VinylSkinsBtn);
+            let bg = alpha_scale(theme::mix(theme::CARD, theme::CARD_HOVER, hov), 0.92 * skins_vis);
+            let fg = alpha_scale(theme::TEXT, skins_vis);
+            let line = (s(1, dpi) as f32).max(1.0);
+            g.fill_round(btn, bh as f32 / 2.0, bg);
+            g.stroke_round(btn, bh as f32 / 2.0, alpha_scale(theme::BORDER, skins_vis), line);
+            let f_btn = Font::new(sf(11, dpi), true);
+            g.text("Скины", &f_btn, btn, fg, TextFlags::CENTER | TextFlags::VCENTER);
+        }
+    }
+
     // Target geometry: large record slightly right of centre, leaving room for
     // the track info on the left.
     let min_dim = w.min(h) as f32;
@@ -4131,7 +4163,7 @@ fn paint_vinyl_overlay(app: &mut App, g: &G, l: &Layout) {
     };
     let prev_hit = arrow_rect(prev_c);
     let next_hit = arrow_rect(next_c);
-    if app.vinyl_open {
+    if app.vinyl_open && !app.tonearm_catalog_open {
         let tail = (pivot.0 - dir.0 * arm_len * 0.55, pivot.1 - dir.1 * arm_len * 0.55);
         let tip = (pivot.0 + dir.0 * arm_len, pivot.1 + dir.1 * arm_len);
         let pad = (r_disc * 0.12).max(s(26, dpi) as f32);
@@ -4227,18 +4259,18 @@ fn paint_vinyl_overlay(app: &mut App, g: &G, l: &Layout) {
     // from the skin table). Scaling by the actual arm length keeps the tip
     // exactly on the seek line at arm = 1 and lets it ride the arc while the
     // arm swings in/out. Software rotation + cache keeps the overlay cheap.
-    let skin_idx = super::draw::tonearm_skin_index(&app.settings.tonearm_skin);
+    let skin_idx = app.display_tonearm_index();
     if !paint_vinyl_tonearm(g, skin_idx, pivot, ang, arm_len) {
         paint_vinyl_arm_fallback(g, dpi, r_disc, pivot, ang, arm_len);
     }
     // Skin arrows: hit zones stay active while the overlay is open; visually
     // they fade in while the cursor is in the tonearm/arrow zone.
-    if app.vinyl_open {
+    if app.vinyl_open && !app.tonearm_catalog_open {
         app.hits.add(prev_hit, Hit::VinylArmPrev);
         app.hits.add(next_hit, Hit::VinylArmNext);
     }
     let arm_ui_ms = app.vinyl_arm_ui_since.map(|t| t.elapsed().as_secs_f32() * 1000.0);
-    let arrows_vis = if app.vinyl_open {
+    let arrows_vis = if app.vinyl_open && !app.tonearm_catalog_open {
         anim::hover_amount(app.vinyl_arm_ui, arm_ui_ms) * te
     } else {
         0.0
@@ -5277,6 +5309,56 @@ fn paint_settings(app: &mut App, g: &G, c: Rect, dpi: u32) {
     add_hit(app, dtr, area, Hit::VizDelaySlider);
     }
 
+    // 1c. ОФОРМЛЕНИЕ: тонармы (базовые и награды).
+    let tc = lay.tonearms;
+    if onscreen(tc) {
+        let rp = app.rewards_progress();
+        let n = draw::TONEARM_SKINS.len();
+        let unlocked_cnt = (0..n).filter(|&i| rewards::is_skin_unlocked(draw::TONEARM_SKINS[i].id, &app.rewards, &rp)).count();
+        let equipped = app.display_tonearm_index();
+        g.text("Тонармы", &f_title, Rect::new(tc.x + pad, tc.y + s(8, dpi), tc.w - pad * 2, s(22, dpi)), theme::TEXT, TextFlags::LEFT | TextFlags::VCENTER);
+        g.text(&format!("Открыто {} из {}", unlocked_cnt, n), &f_text, Rect::new(tc.x + pad, tc.y + s(8, dpi), tc.w - pad * 2, s(22, dpi)), theme::TEXT_DIM, TextFlags::RIGHT | TextFlags::VCENTER);
+        g.text("Открываются за прослушивание и активность. Нажмите на открытый тонарм, чтобы выбрать его.", &f_text, Rect::new(tc.x + pad, tc.y + s(30, dpi), tc.w - pad * 2, s(16, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+        for i in 0..n {
+            let cell = lay.tonearm_cards[i];
+            if !onscreen(cell) {
+                continue;
+            }
+            let skin = &draw::TONEARM_SKINS[i];
+            let hit = Hit::TonearmCard(i as u8);
+            let unlocked = rewards::is_skin_unlocked(skin.id, &app.rewards, &rp);
+            let hov = app.hover_amt(&hit);
+            let bg = theme::mix(theme::PANEL, theme::CARD_HOVER, if unlocked { hov } else { hov * 0.4 });
+            g.fill_round(cell, s(10, dpi) as f32, bg);
+            // Мини-спрайт: 100dp в высоту, ширина по пропорции (768×1920 → 40dp).
+            let sh = s(100, dpi);
+            let sw = ((sh as f32) * (skin.w / skin.h)).round() as i32;
+            let spr = Rect::new(cell.x + (cell.w - sw) / 2, cell.y + s(8, dpi), sw, sh);
+            if let Some(bmp) = draw::tonearm_bitmap(i) {
+                g.draw_image_round(bmp as *mut std::ffi::c_void, spr, 0.0);
+            }
+            if !unlocked {
+                g.fill_rect(spr, 0xAA000000);
+            }
+            let fg_name = if unlocked { theme::TEXT } else { theme::TEXT_DIM };
+            g.text(skin.title, &f_text, Rect::new(cell.x + s(2, dpi), cell.y + s(112, dpi), cell.w - s(4, dpi), s(16, dpi)), fg_name, TextFlags::CENTER | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+            let (hint, prog) = tonearm_card_texts(skin.id, &rp);
+            g.text(&hint, &f_small, Rect::new(cell.x + s(4, dpi), cell.y + s(130, dpi), cell.w - s(8, dpi), s(24, dpi)), theme::TEXT_DIM, TextFlags::CENTER | TextFlags::VCENTER | TextFlags::WRAP);
+            let (status, scol) = if !unlocked {
+                (prog, theme::TEXT_DIM)
+            } else if equipped == i {
+                ("На проигрывателе".to_string(), theme::ACCENT)
+            } else {
+                ("Открыт".to_string(), theme::TEXT)
+            };
+            g.text(&status, &f_small, Rect::new(cell.x + s(4, dpi), cell.y + s(154, dpi), cell.w - s(8, dpi), s(18, dpi)), scol, TextFlags::CENTER | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+            if equipped == i {
+                g.stroke_round(cell, s(10, dpi) as f32, theme::ACCENT, s(2, dpi).max(1) as f32);
+            }
+            add_hit(app, cell, area, hit);
+        }
+    }
+
     // 2. ЗВУК: карточка с вкладками и ползунками собственного тракта.
     let sc = lay.sound;
     if onscreen(sc) {
@@ -5851,6 +5933,178 @@ fn paint_player(app: &mut App, g: &G, l: &Layout) {
     app.queue = queue;
 }
 
+/// (условие, прогресс/подсказка) для карточки тонарма-награды.
+fn tonearm_card_texts(id: &str, p: &rewards::RewardProgress) -> (String, String) {
+    let hours = |ms: u64| format!("{:.1}", ms as f64 / 3_600_000.0).replace('.', ",");
+    match id {
+        "crystal" => ("200 часов прослушивания".into(), format!("{} / 200 ч", hours(p.total_hours_ms))),
+        "gold" => ("150 часов прослушивания".into(), format!("{} / 150 ч", hours(p.total_hours_ms))),
+        "woodbrass" => ("100 часов прослушивания".into(), format!("{} / 100 ч", hours(p.total_hours_ms))),
+        "moon" => ("Ночью, 23:00–03:00 · 3 ч".into(), format!("{} / 3 ч", hours(p.night_ms))),
+        "space" => ("Ночью, 23:00–03:00 · 10 ч".into(), format!("{} / 10 ч", hours(p.night_ms))),
+        "carbon" => ("Трек в стиле рок или фонк".into(), if p.rock_heard || p.phonk_heard { "Открыт".into() } else { "Ждём такой трек".into() }),
+        "sakura" => ("20 марта — 10 апреля (Токио)".into(), if p.sakura_ever { "Открыт".into() } else if p.sakura_active { "Цветение идёт — включите трек".into() } else { "Ждём весну".into() }),
+        "neon" => ("Все стили визуализатора".into(), format!("{} / {}", p.viz_tried.min(p.viz_total), p.viz_total)),
+        "steampunk" => ("15 запусков ИИ-волны".into(), format!("{} / {}", p.vibe_runs, rewards::VIBE_RUNS_STEAMPUNK)),
+        "newyear" => ("1 декабря — 14 января".into(), if p.newyear_active { "Доступен сейчас".into() } else { "Ждём декабрь".into() }),
+        _ => (String::new(), String::new()),
+    }
+}
+
+/// Модальный каталог тонармов поверх оверлея вертушки: сетка 5×3, закрытые
+/// затемнены и с замком, при наведении на закрытую — подсказка с условием.
+fn paint_tonearm_catalog(app: &mut App, g: &G) {
+    let dpi = app.dpi;
+    let w = app.width;
+    let h = app.height;
+    if !g.is_valid() || w <= 0 || h <= 0 {
+        return;
+    }
+    let t = app.tonearm_catalog_t.clamp(0.0, 1.0);
+    let te = ease_out_cubic(t);
+    g.fill_rect(Rect::new(0, 0, w, h), alpha_scale(0xFF000000, 0.62 * te));
+    app.hits.add(Rect::new(0, 0, w, h), Hit::CatalogBackdrop);
+
+    let rp = app.rewards_progress();
+    let n = draw::TONEARM_SKINS.len();
+    let cols = 5usize;
+    let rows = (n + cols - 1) / cols;
+    let pad = s(14, dpi);
+    let gap = s(8, dpi);
+    let head_h = s(54, dpi);
+    let pw = (w - s(48, dpi)).min(s(920, dpi));
+    let ph = (h - s(24, dpi)).min(s(600, dpi));
+    let px = (w - pw) / 2;
+    let py = (h - ph) / 2 + ((1.0 - te) * s(18, dpi) as f32).round() as i32;
+    let panel = Rect::new(px, py, pw, ph);
+    g.fill_round(panel, s(16, dpi) as f32, theme::PANEL);
+    let line = (s(1, dpi) as f32).max(1.0);
+    g.stroke_round(panel, s(16, dpi) as f32, theme::BORDER, line);
+    app.hits.add(panel, Hit::CatalogPanel);
+
+    let f_title = Font::new(sf(15, dpi), true);
+    let f_text = Font::new(sf(11, dpi), false);
+    let f_small = Font::new(sf(10, dpi), false);
+    let f_tip = Font::new(sf(11, dpi), true);
+    let f_tip2 = Font::new(sf(10, dpi), false);
+
+    let unlocked_cnt = (0..n)
+        .filter(|&i| rewards::is_skin_unlocked(draw::TONEARM_SKINS[i].id, &app.rewards, &rp))
+        .count();
+    g.text("Скины тонармов", &f_title, Rect::new(panel.x + pad + s(4, dpi), panel.y + s(12, dpi), pw - pad * 2 - s(96, dpi), s(26, dpi)), theme::TEXT, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+    g.text(&format!("Открыто {} из {}", unlocked_cnt, n), &f_text, Rect::new(panel.x + pad, panel.y + s(14, dpi), pw - pad * 2 - s(48, dpi), s(22, dpi)), theme::TEXT_DIM, TextFlags::RIGHT | TextFlags::VCENTER);
+    let close_r = Rect::new(panel.right() - pad - s(30, dpi), panel.y + s(10, dpi), s(30, dpi), s(30, dpi));
+    let chov = app.hover_amt(&Hit::CatalogClose);
+    if chov > 0.01 {
+        g.fill_round(close_r, s(15, dpi) as f32, theme::mix(theme::PANEL, theme::CARD_HOVER, chov));
+    }
+    icons::draw_cached(g, Icon::Close, Rect::new(close_r.x + s(8, dpi), close_r.y + s(8, dpi), s(14, dpi), s(14, dpi)), theme::TEXT);
+    app.hits.add(close_r, Hit::CatalogClose);
+
+    let cell_w = (pw - pad * 2 - gap * (cols as i32 - 1)) / cols as i32;
+    let cell_h = ((ph - head_h - pad - gap * (rows as i32 - 1)) / rows as i32).max(1);
+    let equipped = app.display_tonearm_index();
+    let mut hovered_locked: Option<usize> = None;
+    let mut cells: Vec<Rect> = Vec::with_capacity(n);
+    for i in 0..n {
+        let col = (i % cols) as i32;
+        let row = (i / cols) as i32;
+        let cell = Rect::new(
+            panel.x + pad + col * (cell_w + gap),
+            panel.y + head_h + row * (cell_h + gap),
+            cell_w,
+            cell_h,
+        );
+        cells.push(cell);
+        let skin = &draw::TONEARM_SKINS[i];
+        let hit = Hit::CatalogCard(i as u8);
+        let unlocked = rewards::is_skin_unlocked(skin.id, &app.rewards, &rp);
+        let hov = app.hover_amt(&hit);
+        g.fill_round(cell, s(10, dpi) as f32, theme::mix(theme::CARD, theme::CARD_HOVER, hov));
+        if equipped == i && unlocked {
+            g.stroke_round(cell, s(10, dpi) as f32, theme::ACCENT, s(2, dpi).max(1) as f32);
+        }
+        let sh = (cell_h - s(86, dpi)).clamp(s(40, dpi), s(86, dpi));
+        let sw = ((sh as f32) * (skin.w / skin.h)).round() as i32;
+        let spr = Rect::new(cell.x + (cell.w - sw) / 2, cell.y + s(6, dpi), sw, sh);
+        if let Some(bmp) = draw::tonearm_bitmap(i) {
+            g.draw_image_round(bmp as *mut std::ffi::c_void, spr, 0.0);
+        }
+        g.text(skin.title, &f_text, Rect::new(cell.x + s(3, dpi), cell.bottom() - s(58, dpi), cell.w - s(6, dpi), s(16, dpi)), theme::TEXT, TextFlags::CENTER | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+        let status = if !unlocked {
+            "Закрыт".to_string()
+        } else if equipped == i {
+            "На проигрывателе".to_string()
+        } else {
+            "Открыт".to_string()
+        };
+        let scol = if unlocked && equipped == i { theme::ACCENT } else { theme::TEXT_DIM };
+        g.text(&status, &f_small, Rect::new(cell.x + s(3, dpi), cell.bottom() - s(40, dpi), cell.w - s(6, dpi), s(14, dpi)), scol, TextFlags::CENTER | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+        if !unlocked {
+            // Затемняем карточку целиком и рисуем замок поверх спрайта.
+            g.fill_round(cell, s(10, dpi) as f32, 0x99000000);
+            draw_lock(g, (cell.x + cell.w / 2, spr.y + spr.h as i32 / 2), dpi, 0xE6FFFFFF);
+            if hov > 0.05 {
+                hovered_locked = Some(i);
+            }
+        }
+        app.hits.add(cell, hit);
+    }
+
+    // Подсказка для закрытого тонарма под курсором: условие и прогресс.
+    if let Some(i) = hovered_locked {
+        let skin = &draw::TONEARM_SKINS[i];
+        let (cond, prog) = tonearm_tooltip_texts(skin.id, &rp);
+        let tw = s(300, dpi).min(pw - pad * 2);
+        let th = s(66, dpi);
+        let cell = cells[i];
+        let tx = cell.x.clamp(panel.x + pad, (panel.right() - pad - tw).max(panel.x + pad));
+        let mut ty = cell.bottom() + s(6, dpi);
+        if ty + th > panel.bottom() - pad {
+            ty = cell.y - s(6, dpi) - th;
+        }
+        ty = ty.clamp(panel.y + head_h, (panel.bottom() - pad - th).max(panel.y + head_h));
+        let tip = Rect::new(tx, ty, tw, th);
+        g.fill_round(tip, s(10, dpi) as f32, theme::CARD_HOVER);
+        g.stroke_round(tip, s(10, dpi) as f32, theme::ACCENT, line);
+        let tpad = s(10, dpi);
+        g.text(&format!("{} — условие открытия", skin.title), &f_tip, Rect::new(tip.x + tpad, tip.y + s(8, dpi), tw - tpad * 2, s(16, dpi)), theme::TEXT, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+        g.text(&cond, &f_tip2, Rect::new(tip.x + tpad, tip.y + s(26, dpi), tw - tpad * 2, s(16, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+        g.text(&prog, &f_tip2, Rect::new(tip.x + tpad, tip.y + s(42, dpi), tw - tpad * 2, s(16, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+    }
+}
+
+/// Замок из примитивов GDI+: дужка + корпус + замочная скважина.
+fn draw_lock(g: &G, center: (i32, i32), dpi: u32, argb: u32) {
+    let (cx, cy) = center;
+    let bw = s(18, dpi);
+    let bh = s(14, dpi);
+    let sw = s(12, dpi);
+    let shackle = Rect::new(cx - sw / 2, cy - bh / 2 - s(9, dpi), sw, bh);
+    g.stroke_round(shackle, sw as f32 / 2.0, argb, s(2, dpi).max(1) as f32);
+    g.fill_round(Rect::new(cx - bw / 2, cy - bh / 2, bw, bh), s(3, dpi) as f32, argb);
+    let kh = s(3, dpi).max(2);
+    g.fill_ellipse(Rect::new(cx - kh / 2, cy - s(1, dpi), kh, kh), 0x99000000);
+}
+
+/// (условие, «Сейчас: …») для подсказки закрытого тонарма.
+fn tonearm_tooltip_texts(id: &str, p: &rewards::RewardProgress) -> (String, String) {
+    let h = |ms: u64| format!("{:.1}", ms as f64 / 3_600_000.0).replace('.', ",");
+    match id {
+        "crystal" => ("Слушайте музыку: 200 часов".into(), format!("Сейчас: {} ч из 200 ч", h(p.total_hours_ms))),
+        "gold" => ("Слушайте музыку: 150 часов".into(), format!("Сейчас: {} ч из 150 ч", h(p.total_hours_ms))),
+        "woodbrass" => ("Слушайте музыку: 100 часов".into(), format!("Сейчас: {} ч из 100 ч", h(p.total_hours_ms))),
+        "moon" => ("Слушайте ночью с 23:00 до 03:00 — 3 часа".into(), format!("Сейчас: {} ч из 3 ч", h(p.night_ms))),
+        "space" => ("Слушайте ночью с 23:00 до 03:00 — 10 часов".into(), format!("Сейчас: {} ч из 10 ч", h(p.night_ms))),
+        "carbon" => ("Прослушайте трек в стиле рок или фонк".into(), if p.rock_heard || p.phonk_heard { "Сейчас: уже слышали".into() } else { "Сейчас: пока не встречался".into() }),
+        "sakura" => ("Слушайте музыку 20 марта — 10 апреля (Токио)".into(), if p.sakura_active { "Сейчас: цветение идёт — включите любой трек".into() } else { "Сейчас: вне окна цветения".into() }),
+        "neon" => ("Попробуйте все стили визуализатора".into(), format!("Сейчас: {} из {}", p.viz_tried.min(p.viz_total), p.viz_total)),
+        "steampunk" => ("Запустите ИИ-волну 15 раз".into(), format!("Сейчас: {} из {}", p.vibe_runs, rewards::VIBE_RUNS_STEAMPUNK)),
+        "newyear" => ("Открывается всем с 1 декабря по 14 января".into(), if p.newyear_active { "Сейчас: доступен".into() } else { "Сейчас: вне новогоднего окна".into() }),
+        _ => (String::new(), String::new()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6203,20 +6457,25 @@ mod tests {
         assert_eq!(draw::tonearm_skin_index(""), 0);
         assert_eq!(draw::tonearm_skin_index("bogus"), 0);
         let n = draw::TONEARM_SKINS.len() as i32;
+        assert!(n >= 13);
+        assert_eq!(draw::TONEARM_SKINS[0].id, "chrome");
+        assert_eq!(draw::TONEARM_SKINS[1].id, "classic");
+        assert_eq!(draw::TONEARM_SKINS[2].id, "photo");
         let mut cur = 0i32;
         let mut seq = Vec::new();
-        for _ in 0..4 {
+        for k in 0..n {
             cur = (cur + 1).rem_euclid(n);
+            assert_eq!(draw::TONEARM_SKINS[cur as usize].id, draw::TONEARM_SKINS[(k as usize + 1) % n as usize].id);
             seq.push(draw::TONEARM_SKINS[cur as usize].id);
         }
-        assert_eq!(seq, vec!["classic", "photo", "chrome", "classic"]);
+        assert_eq!(seq[0], "classic");
+        assert_eq!(seq[1], "photo");
         let mut cur = 0i32;
-        let mut back = Vec::new();
-        for _ in 0..4 {
+        for k in 0..n {
             cur = (cur - 1).rem_euclid(n);
-            back.push(draw::TONEARM_SKINS[cur as usize].id);
+            let expect = (n - 1 - k).rem_euclid(n) as usize;
+            assert_eq!(draw::TONEARM_SKINS[cur as usize].id, draw::TONEARM_SKINS[expect].id);
         }
-        assert_eq!(back, vec!["photo", "classic", "chrome", "photo"]);
     }
 
     #[test]
@@ -6356,5 +6615,44 @@ mod tests {
         assert!(queue_overlay_shown(false, 0.0011));
         assert!(!queue_overlay_shown(false, 0.0));
         assert!(!queue_overlay_shown(false, 0.001));
+    }
+
+    #[test]
+    fn tonearm_card_and_tooltip_texts_show_progress() {
+        let p = rewards::RewardProgress {
+            total_hours_ms: 100 * 3_600_000,
+            night_ms: 3 * 3_600_000,
+            rock_heard: false,
+            phonk_heard: false,
+            sakura_ever: false,
+            sakura_active: true,
+            newyear_active: true,
+            viz_tried: 3,
+            viz_total: 10,
+            vibe_runs: 4,
+        };
+        for skin in draw::TONEARM_SKINS.iter() {
+            let (cond, prog) = tonearm_card_texts(skin.id, &p);
+            let (tcond, tprog) = tonearm_tooltip_texts(skin.id, &p);
+            if skin.id == "chrome" || skin.id == "classic" || skin.id == "photo" {
+                assert!(cond.is_empty() && prog.is_empty());
+                assert!(tcond.is_empty() && tprog.is_empty());
+            } else {
+                assert!(!cond.is_empty(), "no card condition for {}", skin.id);
+                assert!(!tcond.is_empty(), "no tooltip condition for {}", skin.id);
+                assert!(!prog.is_empty() && !tprog.is_empty(), "no progress for {}", skin.id);
+            }
+        }
+        assert_eq!(tonearm_card_texts("woodbrass", &p).1, "100,0 / 100 ч");
+        assert_eq!(tonearm_card_texts("moon", &p).1, "3,0 / 3 ч");
+        assert_eq!(tonearm_card_texts("neon", &p).1, "3 / 10");
+        assert_eq!(tonearm_card_texts("steampunk", &p).1, "4 / 15");
+        assert_eq!(tonearm_card_texts("newyear", &p).1, "Доступен сейчас");
+        assert_eq!(tonearm_card_texts("sakura", &p).1, "Цветение идёт — включите трек");
+        assert_eq!(tonearm_card_texts("carbon", &p).1, "Ждём такой трек");
+        assert!(tonearm_tooltip_texts("sakura", &p).1.contains("цветение идёт"));
+        let unlocked_p = rewards::RewardProgress { rock_heard: true, sakura_ever: true, ..p };
+        assert_eq!(tonearm_card_texts("carbon", &unlocked_p).1, "Открыт");
+        assert_eq!(tonearm_card_texts("sakura", &unlocked_p).1, "Открыт");
     }
 }

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 384 960" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"><defs>
+    <linearGradient id="cr-glass" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#cfe9ff" stop-opacity=".55"/><stop offset=".32" stop-color="#ffffff" stop-opacity=".95"/>
+      <stop offset=".58" stop-color="#9fd2ff" stop-opacity=".6"/><stop offset="1" stop-color="#5f93e0" stop-opacity=".8"/>
+    </linearGradient>
+    <radialGradient id="cr-plate" cx=".35" cy=".3"><stop offset="0" stop-color="#eaf6ff" stop-opacity=".55"/><stop offset=".55" stop-color="#9cc7ff" stop-opacity=".28"/><stop offset="1" stop-color="#32539a" stop-opacity=".5"/></radialGradient>
+    <radialGradient id="cr-gem" cx=".35" cy=".3"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#cfeaff"/><stop offset="1" stop-color="#6aa6ff"/></radialGradient>
+    <linearGradient id="cr-prism" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f4fbff"/><stop offset=".5" stop-color="#b9dcff"/><stop offset="1" stop-color="#5e8fdc"/></linearGradient>
+    <linearGradient id="cr-quartz" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f1ecff" stop-opacity=".92"/><stop offset=".5" stop-color="#a7b6da" stop-opacity=".78"/><stop offset="1" stop-color="#4f5a78" stop-opacity=".9"/></linearGradient>
+    <filter id="cr-blur" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="12"/></filter>
+    <filter id="cr-glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="5"/></filter>
+  </defs><g>
+    <ellipse cx="192" cy="460" rx="120" ry="380" fill="#7fb6ff" opacity=".11" filter="url(#cr-blur)"/>
+    <ellipse cx="215" cy="520" rx="38" ry="330" fill="#0b1a33" opacity=".35" filter="url(#cr-blur)"/>
+    <!-- plate -->
+    <circle cx="192" cy="168" r="112" fill="url(#cr-plate)" stroke="rgba(255,255,255,.6)" stroke-width="2.5"/>
+    <circle cx="192" cy="168" r="92" fill="none" stroke="rgba(255,255,255,.28)" stroke-width="1.5"/>
+    <g stroke="rgba(255,255,255,.3)" stroke-width="1.2">
+      <line x1="192" y1="56" x2="192" y2="168"/><line x1="192" y1="168" x2="271" y2="214"/><line x1="192" y1="168" x2="113" y2="214"/>
+      <line x1="192" y1="168" x2="260" y2="262"/><line x1="192" y1="168" x2="124" y2="262"/>
+    </g>
+    <circle cx="192" cy="168" r="104" fill="none" stroke="rgba(255,255,255,.18)" stroke-width="6"/>
+    <!-- counterweight: faceted crystal -->
+    <polygon points="162,20 222,20 238,64 222,112 162,112 146,64" fill="url(#cr-prism)" stroke="rgba(255,255,255,.85)" stroke-width="2"/>
+    <polygon points="162,20 222,20 192,64" fill="rgba(255,255,255,.35)"/>
+    <polygon points="162,20 146,64 192,64" fill="rgba(255,255,255,.22)"/>
+    <polygon points="222,20 238,64 192,64" fill="rgba(120,170,255,.25)"/>
+    <line x1="146" y1="64" x2="238" y2="64" stroke="rgba(255,255,255,.6)" stroke-width="1.4"/>
+    <line x1="192" y1="64" x2="192" y2="112" stroke="rgba(255,255,255,.55)" stroke-width="1.4"/>
+    <!-- tube -->
+    <path d="M192 168 L192 748 L173 862" fill="none" stroke="#5b8ad6" stroke-opacity=".7" stroke-width="32" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M192 168 L192 748 L173 862" fill="none" stroke="url(#cr-glass)" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M192 168 L192 748 L173 862" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/>
+    <path d="M180 190 L180 740" fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" opacity=".85"/>
+    <path d="M204 200 L204 730" fill="none" stroke="#aee6ff" stroke-width="2.4" stroke-linecap="round" opacity=".8"/>
+    <!-- glints -->
+    <path d="M148 285 Q149.8 298.2 163 300 Q149.8 301.8 148 315 Q146.2 301.8 133 300 Q146.2 298.2 148 285 Z" fill="#fff" opacity="0.9"/><path d="M242 425 Q243.32 434.68 253 436 Q243.32 437.32 242 447 Q240.68 437.32 231 436 Q240.68 434.68 242 425 Z" fill="#d6f2ff" opacity="0.85"/><path d="M148 549 Q149.56 560.44 161 562 Q149.56 563.56 148 575 Q146.44 563.56 135 562 Q146.44 560.44 148 549 Z" fill="#fff" opacity="0.85"/><path d="M244 658 Q245.2 666.8 254 668 Q245.2 669.2 244 678 Q242.8 669.2 234 668 Q242.8 666.8 244 658 Z" fill="#d6f2ff" opacity="0.8"/><path d="M192 49 Q194.04 63.96 209 66 Q194.04 68.04 192 83 Q189.96 68.04 175 66 Q189.96 63.96 192 49 Z" fill="#fff" opacity="0.75"/>
+    <!-- pivot gem -->
+    <circle cx="192" cy="168" r="64" fill="url(#cr-gem)" stroke="rgba(255,255,255,.9)" stroke-width="2.5"/>
+    <polygon points="192,112 232,144 216,196 168,196 152,144" fill="rgba(255,255,255,.28)" stroke="rgba(255,255,255,.65)" stroke-width="1.5"/>
+    <polygon points="192,112 192,168 152,144" fill="rgba(255,255,255,.32)"/>
+    <polygon points="192,168 232,144 216,196" fill="rgba(60,120,220,.22)"/>
+    <ellipse cx="176" cy="140" rx="15" ry="8" fill="#fff" opacity=".8" transform="rotate(-32 176 140)"/>
+    <!-- headshell: smoky quartz -->
+    <g transform="rotate(10 190 800)">
+      <rect x="158" y="744" width="68" height="126" rx="11" fill="url(#cr-quartz)" stroke="rgba(255,255,255,.8)" stroke-width="2.2"/>
+      <polygon points="158,760 226,760 226,744 158,744" fill="rgba(255,255,255,.25)"/>
+      <line x1="163" y1="790" x2="221" y2="790" stroke="rgba(255,255,255,.5)" stroke-width="1.4"/>
+      <rect x="165" y="800" width="54" height="9" rx="4" fill="#7fd9ff" opacity=".9"/>
+      <line x1="166" y1="836" x2="222" y2="836" stroke="rgba(255,255,255,.4)" stroke-width="1.2"/>
+      <path d="M168 846 l-9 10" stroke="#e9f6ff" stroke-width="3.2" stroke-linecap="round"/>
+    </g>
+    <circle cx="160" cy="856" r="10" fill="#9fe7ff" opacity=".55" filter="url(#cr-glow)"/>
+    <circle cx="160" cy="856" r="4.5" fill="#e9fbff"/></g></svg>

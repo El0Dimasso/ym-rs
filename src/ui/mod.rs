@@ -1025,6 +1025,18 @@ pub struct App {
     pub background: bool,
     /// Анимационный таймер и анализатор спектра уже усыплены (окно скрыто и мини закрыт).
     background_paused: bool,
+    /// Открыт ли каталог тонармов в оверлее вертушки.
+    pub tonearm_catalog_open: bool,
+    /// Плавность каталога 0..1 (открытие/закрытие).
+    pub tonearm_catalog_t: f32,
+    /// Курсор в верхней зоне вертушки — видна кнопка «Скины».
+    pub vinyl_skins_ui: bool,
+    pub vinyl_skins_ui_since: Option<Instant>,
+    // Тонармы-награды: прогресс, открытые скины, кэш жанров (`rewards.json`).
+    pub rewards: crate::rewards::RewardsState,
+    pub rewards_path: PathBuf,
+    /// artist_id, для которых уже идёт фоновая загрузка жанров.
+    pub reward_genres_inflight: HashSet<String>,
     pub mini_open: bool,
     /// The mini window needs a repaint this animation tick (set by `anim_tick`).
     pub mini_dirty: bool,
@@ -1744,6 +1756,13 @@ impl App {
                 }
             }
             H::SoundToggle(id) => self.toggle_sound(id),
+            H::VinylSkinsZone => {}
+            H::VinylSkinsBtn => self.open_tonearm_catalog(),
+            H::CatalogBackdrop => self.close_tonearm_catalog(),
+            H::CatalogPanel => {}
+            H::CatalogClose => self.close_tonearm_catalog(),
+            H::CatalogCard(i) => self.pick_tonearm_skin(i as usize),
+            H::TonearmCard(i) => self.pick_tonearm_skin(i as usize),
             H::SoundSlider(_) => {}
             H::SoundChoice(group, idx) => self.apply_sound_choice(group, idx),
             H::SoundPreset(i) => self.apply_sound_preset(i),
@@ -1950,17 +1969,193 @@ impl App {
         self.vinyl_arm_ui_since = None;
     }
 
-    /// Переключает скин тонарма по кругу (chrome → classic → photo → chrome),
-    /// сохраняет выбор в settings.json.
-    pub fn cycle_tonearm_skin(&mut self, step: i32) {
-        let skins = &draw::TONEARM_SKINS;
-        let n = skins.len() as i32;
-        let cur = draw::tonearm_skin_index(&self.settings.tonearm_skin) as i32;
-        let next = (cur + step).rem_euclid(n) as usize;
-        self.settings.tonearm_skin = skins[next].id.to_string();
-        let _ = store::save_settings(&self.settings);
+    pub fn open_tonearm_catalog(&mut self) {
+        if self.vinyl_open && !self.tonearm_catalog_open {
+            self.tonearm_catalog_open = true;
+            self.tonearm_catalog_t = 0.0;
+            self.vinyl_arm_ui = false;
+            self.vinyl_arm_ui_since = None;
+            self.vinyl_skins_ui = false;
+            self.vinyl_skins_ui_since = None;
+        }
     }
 
+    pub fn close_tonearm_catalog(&mut self) {
+        self.tonearm_catalog_open = false;
+    }
+
+    /// Открыт ли скин с индексом `idx` из `draw::TONEARM_SKINS` в данный момент.
+    pub fn skin_unlocked(&self, idx: usize) -> bool {
+        let Some(skin) = draw::TONEARM_SKINS.get(idx) else {
+            return false;
+        };
+        crate::rewards::is_skin_unlocked(skin.id, &self.rewards, &self.rewards_progress())
+    }
+
+    /// Индекс скина для отрисовки на проигрывателе: сохранённый, если он сейчас открыт, иначе `chrome` (0).
+    pub fn display_tonearm_index(&self) -> usize {
+        let raw = draw::tonearm_skin_index(&self.settings.tonearm_skin);
+        if self.skin_unlocked(raw) {
+            raw
+        } else {
+            0
+        }
+    }
+
+    pub fn rewards_progress(&self) -> crate::rewards::RewardProgress {
+        let total_ms: u64 = self.listen.years.values().map(|y| y.total_ms).sum();
+        let now = listen::now_stamp();
+        crate::rewards::progress(&self.rewards, total_ms, &now)
+    }
+
+    /// Отмечает в `unlocked_ever` все открытые сейчас скины; сохраняет `rewards.json`, если что-то новое.
+    pub fn rewards_evaluate(&mut self) {
+        // Сакура: если в истории уже есть прослушивания в окне цветения (Токио, 20.03–10.04),
+        // награда остаётся навсегда. Часы/ночь/жанры считаются по мере поступления.
+        if !self.rewards.sakura_ever {
+            let mut ever = false;
+            'years: for ys in self.listen.years.values() {
+                if ys.total_ms == 0 {
+                    continue;
+                }
+                for date in ys.days.keys() {
+                    if let Some((m, d)) = crate::rewards::month_day_from_date(date) {
+                        if crate::rewards::sakura_active_month_day(m, d) {
+                            ever = true;
+                            break 'years;
+                        }
+                    }
+                }
+            }
+            if ever {
+                self.rewards.sakura_ever = true;
+                self.rewards_save();
+            }
+        }
+        let rp = self.rewards_progress();
+        let mut changed = false;
+        for skin in draw::TONEARM_SKINS.iter() {
+            if crate::rewards::is_skin_unlocked(skin.id, &self.rewards, &rp)
+                && self.rewards.unlocked_ever.insert(skin.id.to_string())
+            {
+                changed = true;
+            }
+        }
+        if changed {
+            self.rewards_save();
+        }
+    }
+
+    fn rewards_save(&mut self) {
+        if let Err(e) = crate::rewards::save_to(&self.rewards_path, &self.rewards) {
+            append_log(&self.log_path, &format!("save rewards failed: {e}"));
+        }
+    }
+
+    /// Выбор тонарма кликом по карточке в настройках.
+    pub fn pick_tonearm_skin(&mut self, idx: usize) {
+        let Some(skin) = draw::TONEARM_SKINS.get(idx) else {
+            return;
+        };
+        if !self.skin_unlocked(idx) {
+            let rp = self.rewards_progress();
+            self.status_text = crate::rewards::locked_message(skin.id, skin.title, &rp);
+            return;
+        }
+        if self.settings.tonearm_skin != skin.id {
+            self.settings.tonearm_skin = skin.id.to_string();
+            if let Err(e) = store::save_settings(&self.settings) {
+                append_log(&self.log_path, &format!("save settings failed: {e}"));
+            }
+            self.settings_dirty = None;
+        }
+    }
+
+    /// Переключение стрелками в оверлее: только по открытым скинам, по кругу.
+    pub fn cycle_tonearm_skin(&mut self, step: i32) {
+        let n = draw::TONEARM_SKINS.len() as i32;
+        if n == 0 {
+            return;
+        }
+        let cur = self.display_tonearm_index() as i32;
+        for k in 1..=n {
+            let next = (cur + step * k).rem_euclid(n);
+            if self.skin_unlocked(next as usize) {
+                let id = draw::TONEARM_SKINS[next as usize].id;
+                if self.settings.tonearm_skin != id {
+                    self.settings.tonearm_skin = id.to_string();
+                    if let Err(e) = store::save_settings(&self.settings) {
+                        append_log(&self.log_path, &format!("save settings failed: {e}"));
+                    }
+                    self.settings_dirty = None;
+                }
+                break;
+            }
+        }
+    }
+
+    /// Учёт прослушанного: ночные часы, сакура, жанры для «Карбона».
+    fn rewards_note_play(&mut self, track: &api::Track, st: &listen::Stamp, dt_ms: u64) {
+        let mut changed = crate::rewards::add_night_ms(&mut self.rewards, st.hour, dt_ms);
+        if !self.rewards.sakura_ever && crate::rewards::sakura_window_tokyo(st.ts) {
+            self.rewards.sakura_ever = true;
+            changed = true;
+        }
+        // Жанры нужны, только пока «Карбон» не открыт.
+        if !(self.rewards.rock_heard || self.rewards.phonk_heard) {
+            let aid = track.artist_id.clone();
+            if !aid.is_empty() {
+                if let Some(gs) = self.rewards.genre_cache.get(&aid).cloned() {
+                    if crate::rewards::note_genres(&mut self.rewards, &gs) {
+                        changed = true;
+                    }
+                } else if !self.reward_genres_inflight.contains(&aid) {
+                    // 1) Кэш жанров из «Моих миксов» (файл `artist_cache.json`) — без сети.
+                    let cached = crate::mixes::load_artist_cache_from(&crate::mixes::artist_cache_file())
+                        .artists
+                        .get(&aid)
+                        .map(|a| a.genres.clone())
+                        .filter(|g| !g.is_empty());
+                    if let Some(gs) = cached {
+                        if crate::rewards::note_genres(&mut self.rewards, &gs) {
+                            changed = true;
+                        }
+                        self.rewards.genre_cache.insert(aid, gs);
+                    } else if !self.token.trim().is_empty() {
+                        // 2) Спросить API в фоне (не более одного запроса на исполнителя).
+                        self.reward_genres_inflight.insert(aid.clone());
+                        let token = self.token.clone();
+                        std::thread::spawn(move || {
+                            let genres = crate::api::artist_page(&token, &aid)
+                                .ok()
+                                .map(|p| p.artist.genres);
+                            post_event(UiEvent::RewardGenres { artist_id: aid, genres });
+                        });
+                    }
+                }
+            }
+        }
+        if changed {
+            self.rewards_evaluate();
+            self.rewards_save();
+        }
+    }
+
+    fn on_reward_genres(&mut self, artist_id: String, genres: Option<Vec<String>>) {
+        self.reward_genres_inflight.remove(&artist_id);
+        let gs = genres.unwrap_or_default();
+        let changed = crate::rewards::note_genres(&mut self.rewards, &gs);
+        self.rewards.genre_cache.insert(artist_id, gs);
+        if changed {
+            self.rewards_evaluate();
+        }
+        self.rewards_save();
+    }
+
+        self.tonearm_catalog_open = false;
+        self.tonearm_catalog_t = 0.0;
+        self.vinyl_skins_ui = false;
+        self.vinyl_skins_ui_since = None;
     /// Shows the compact always-on-top mini player. `auto` marks windows shown
     /// automatically while the main window is minimized/hidden, so restoring
     /// the main window hides them again.
@@ -1969,6 +2164,10 @@ impl App {
         self.mini_open = true;
         self.mini_preview = false;
         self.mini_was_open = false;
+        self.tonearm_catalog_open = false;
+        self.tonearm_catalog_t = 0.0;
+        self.vinyl_skins_ui = false;
+        self.vinyl_skins_ui_since = None;
         unsafe {
             if self.mini_hwnd.is_null() {
                 self.mini_hwnd = create_mini_window(self.dpi, self.settings.mini_size);
@@ -2120,6 +2319,10 @@ impl App {
         let level = widgets::viz_strength_from_track_x(tr, x);
         self.set_viz_strength(place, level);
     }
+            if crate::rewards::note_viz_style(&mut self.rewards, place, def.id) {
+                self.rewards_evaluate();
+                self.rewards_save();
+            }
 
     /// Устанавливает задержку визуализатора (мс), зажимая в допустимый диапазон.
     pub fn set_viz_delay(&mut self, ms: u16) {
@@ -3856,6 +4059,9 @@ impl App {
                     || self.viz.active;
             }
             self.mini_dirty = mini_dirty;
+                        if self.listen_session_ms >= crate::rewards::MIN_TRACK_LISTEN_MS {
+                            self.rewards_note_play(&track, &st, dt);
+                        }
             return AnimDirty::None;
         }
         if self.login.is_some() {
@@ -3863,6 +4069,7 @@ impl App {
             let phase = self.login.as_ref().map(|l| l.phase.clone());
             self.anim_last = now;
             if matches!(phase, Some(login::LoginPhase::Requesting)) {
+        self.rewards_evaluate();
                 return AnimDirty::Full;
             }
             let hover_anim = match self.hover_since {
@@ -4214,6 +4421,23 @@ impl App {
     }
 
     /// Proactive hook called when a new track starts: if this is the last
+        // Плавное появление кнопки «Скины» у верхнего края вертушки.
+        if let Some(t) = self.vinyl_skins_ui_since {
+            if t.elapsed().as_secs_f32() * 1000.0 >= anim::HOVER_MS {
+                self.vinyl_skins_ui_since = None;
+            } else if self.vinyl_skins_ui {
+                full = true;
+            }
+        }
+        // Каталог тонармов: плавное открытие/закрытие поверх оверлея.
+        let cat_target = if self.tonearm_catalog_open { 1.0 } else { 0.0 };
+        if (self.tonearm_catalog_t - cat_target).abs() > 0.0005 {
+            self.tonearm_catalog_t = anim::smooth_to(self.tonearm_catalog_t, cat_target, dt, 70.0, 0.001);
+            if (self.tonearm_catalog_t - cat_target).abs() <= 0.001 {
+                self.tonearm_catalog_t = cat_target;
+            }
+            full = true;
+        }
     /// track of a finite queue, ask rotor for the next batch right away so it
     /// arrives before the track ends.
     fn maybe_continue_radio(&mut self) {
@@ -5696,6 +5920,9 @@ impl App {
         } else {
             vb.title.trim().to_string()
         };
+        self.rewards.vibe_runs = self.rewards.vibe_runs.saturating_add(1);
+        self.rewards_evaluate();
+        self.rewards_save();
         self.vibe_stations = sanitize_vibe_stations(&vb.stations);
         self.vibe_mood = vb.mood.as_deref().and_then(wave_plan::allowed_mood).map(str::to_string);
         self.vibe_session = None;
@@ -7841,6 +8068,23 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
             unsafe {
                 ReleaseCapture();
             }
+                        let in_skins_ui = app.vinyl_open
+                            && !app.tonearm_catalog_open
+                            && matches!(
+                                top_hit.as_ref(),
+                                Some(widgets::Hit::VinylSkinsZone | widgets::Hit::VinylSkinsBtn)
+                            );
+                        if in_skins_ui {
+                            if !app.vinyl_skins_ui {
+                                app.vinyl_skins_ui = true;
+                                app.vinyl_skins_ui_since = Some(Instant::now());
+                                full = true;
+                            }
+                        } else if app.vinyl_skins_ui {
+                            app.vinyl_skins_ui = false;
+                            app.vinyl_skins_ui_since = None;
+                            full = true;
+                        }
             APP.with(|a| {
                 if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
                     if app.sound_drag.take().is_some() {
@@ -7906,6 +8150,11 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         WM_CAPTURECHANGED | WM_CANCELMODE => {
             APP.with(|a| {
                 if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
+                    if app.vinyl_skins_ui || app.vinyl_skins_ui_since.is_some() {
+                        app.vinyl_skins_ui = false;
+                        app.vinyl_skins_ui_since = None;
+                        full = true;
+                    }
                     app.scrollbar_drag = None;
                 }
             });
@@ -8053,7 +8302,9 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                         }
                         VK_SPACE => app.toggle_play_pause(),
                         VK_ESCAPE => {
-                            if app.vinyl_open {
+                            if app.tonearm_catalog_open {
+                                app.close_tonearm_catalog();
+                            } else if app.vinyl_open {
                                 app.close_vinyl();
                             } else if app.vibe_panel_open {
                                 app.close_vibe_panel();
@@ -9050,6 +9301,17 @@ pub fn run(token: &str) -> Result<(), String> {
     APP.with(|a| {
         if let Some(app) = a.borrow().as_ref() {
             let _ = app.tx_audio.send(AudioCmd::SetVolume(volume));
+    let rewards_path = crate::rewards::rewards_file();
+    let mut rewards = crate::rewards::load_from(&rewards_path);
+    // Уже выбранные стили визуализатора — считаем «попробованными» (для «Неона»).
+    for (pi, p) in viz::VizPlace::ALL.iter().enumerate() {
+        let raw = match pi {
+            0 => settings_on_start.viz_mini.style.as_str(),
+            1 => settings_on_start.viz_player.style.as_str(),
+            _ => settings_on_start.viz_bar.style.as_str(),
+        };
+        crate::rewards::note_viz_style(&mut rewards, pi, viz::resolve_style(*p, raw));
+    }
         }
     });
 
@@ -9258,6 +9520,13 @@ mod tests {
         n.set_scroll(120);
         n.open(View::Collection);
         assert_eq!(*n.current(), View::Collection);
+        tonearm_catalog_open: false,
+        tonearm_catalog_t: 0.0,
+        vinyl_skins_ui: false,
+        vinyl_skins_ui_since: None,
+        rewards,
+        rewards_path,
+        reward_genres_inflight: HashSet::new(),
         assert_eq!(n.scroll, 0);
 
         assert!(n.back());
@@ -9296,6 +9565,7 @@ mod tests {
     }
 
     #[test]
+            app.rewards_evaluate();
     fn greeting_by_hour() {
         assert_eq!(greeting(2, ""), "Доброй ночи");
         assert_eq!(greeting(8, ""), "Доброе утро");

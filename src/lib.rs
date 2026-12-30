@@ -15,6 +15,7 @@ pub mod mixes;
 pub mod net;
 pub mod oauth;
 pub mod player;
+pub mod rewards;
 pub mod sha256;
 pub mod spotify;
 pub mod store;

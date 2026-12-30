@@ -335,6 +335,11 @@ pub fn settings_account_button(c: Rect, dpi: u32) -> Rect {
 pub const VIZ_STYLES_COUNT: usize = 6;
 pub const VIZ_CARD_H: i32 = 132;
 pub const VIZ_HEADER_H: i32 = 26;
+/// Сетка тонармов в настройках.
+pub const TONEARMS_COLS: usize = 5;
+pub const TONEARM_CELL_H: i32 = 184; // dp
+pub const TONEARMS_GAP: i32 = 10; // dp
+pub const TONEARMS_HEADER_H: i32 = 60; // title + hint
 /// Высота карточки «Звук» (DIP): хватает на самую длинную вкладку «Эквалайзер».
 pub const SOUND_CARD_H: i32 = 640;
 pub const SOUND_TABS: [&str; 10] = [
@@ -395,6 +400,10 @@ pub struct SettingsLayout {
     pub viz_delay: Rect,
     /// Delay slider track inside the delay card.
     pub viz_delay_track: Rect,
+    /// Карточка «Тонармы» (базовые + награды).
+    pub tonearms: Rect,
+    /// Прямоугольники карточек тонармов (по одному на `draw::TONEARM_SKINS`, тот же порядок).
+    pub tonearm_cards: Vec<Rect>,
     pub tray: Rect,
     /// «В трей: вкл/выкл» button in the tray card.
     pub tray_toggle: Rect,
@@ -475,6 +484,34 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
     );
     y = viz_delay.bottom();
 
+    // 1c. ОФОРМЛЕНИЕ: тонармы (базовые и награды) — сетка карточек.
+    y += s(10, dpi);
+    let n_skins = crate::ui::draw::TONEARM_SKINS.len();
+    let cols = TONEARMS_COLS.max(1);
+    let rows = (n_skins + cols - 1) / cols;
+    let tgap = s(TONEARMS_GAP, dpi);
+    let tgap_y = s(TONEARMS_GAP, dpi);
+    let cell_w = ((w - 2 * pad - tgap * (cols as i32 - 1)) / cols as i32).max(0);
+    let cell_h = s(TONEARM_CELL_H, dpi);
+    let header_h = s(TONEARMS_HEADER_H, dpi);
+    let tonearms_h = header_h
+        + rows as i32 * cell_h
+        + (rows as i32 - 1).max(0) * tgap_y
+        + s(14, dpi);
+    let tonearms = Rect::new(x, y, w, tonearms_h);
+    let mut tonearm_cards = Vec::with_capacity(n_skins);
+    for i in 0..n_skins {
+        let col = (i % cols) as i32;
+        let row = (i / cols) as i32;
+        tonearm_cards.push(Rect::new(
+            x + pad + col * (cell_w + tgap),
+            tonearms.y + header_h + row * (cell_h + tgap_y),
+            cell_w,
+            cell_h,
+        ));
+    }
+    y = tonearms.bottom();
+
     // 2. ЗВУК: собственная карточка с вкладками и ползунками.
     y += s(12, dpi);
     headers[1] = Rect::new(x, y, w, hh);
@@ -552,6 +589,8 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
         viz_tracks,
         viz_delay,
         viz_delay_track,
+        tonearms,
+        tonearm_cards,
         tray,
         tray_toggle,
         discord_toggle,
@@ -710,6 +749,18 @@ pub enum Hit {
     VinylArmPrev,
     /// Стрелка «следующий скин тонарма».
     VinylArmNext,
+    /// Оверлей вертушки: полоса у верхнего края, показывающая кнопку «Скины».
+    VinylSkinsZone,
+    /// Кнопка «Скины» в оверлее вертушки.
+    VinylSkinsBtn,
+    /// Каталог тонармов: клик по затемнению закрывает каталог.
+    CatalogBackdrop,
+    /// Тело панели каталога (глушит клики, не закрывает).
+    CatalogPanel,
+    /// Кнопка закрытия каталога (крестик).
+    CatalogClose,
+    /// Карточка тонарма в каталоге (индекс в `draw::TONEARM_SKINS`).
+    CatalogCard(u8),
     HeroWave,
     HeroLiked,
     PlayAll,
@@ -762,6 +813,8 @@ pub enum Hit {
     VizStrength(u8),
     /// Visualizer delay slider (value from client x, see viz_delay_from_track_x).
     VizDelaySlider,
+    /// Карточка тонарма-награды в настройках.
+    TonearmCard(u8),
     SettingsYearReview,
     YearShare,
     SettingsLogin,
@@ -961,6 +1014,8 @@ pub fn hover_region(h: &Hit) -> HoverRegion {
     match h {
         Hit::VinylOpen | Hit::VinylClose | Hit::VinylArm | Hit::VinylArmZone
         | Hit::VinylArmPrev | Hit::VinylArmNext
+        | Hit::VinylSkinsZone | Hit::VinylSkinsBtn
+        | Hit::CatalogBackdrop | Hit::CatalogPanel | Hit::CatalogClose | Hit::CatalogCard(_)
         | Hit::LoginAction | Hit::LoginCancel | Hit::LoginOpenUrl | Hit::LoginCopy => HoverRegion::Full,
         Hit::SoundTab(_) | Hit::SoundToggle(_) | Hit::SoundSlider(_) | Hit::SoundChoice(_, _)
         | Hit::SoundPreset(_) | Hit::SoundReset => HoverRegion::Content,
@@ -1249,6 +1304,12 @@ mod tests {
             Hit::VinylArmZone,
             Hit::VinylArmPrev,
             Hit::VinylArmNext,
+            Hit::VinylSkinsZone,
+            Hit::VinylSkinsBtn,
+            Hit::CatalogBackdrop,
+            Hit::CatalogPanel,
+            Hit::CatalogClose,
+            Hit::CatalogCard(0),
             Hit::LoginAction,
             Hit::LoginCancel,
             Hit::LoginOpenUrl,
@@ -1337,19 +1398,19 @@ mod tests {
             let l = settings_layout(c, dpi, 0);
             let a = settings_area(c, dpi);
             let cards = [
-                l.mini, l.viz[0], l.viz[1], l.viz[2], l.viz_delay, l.sound, l.tray,
+                l.mini, l.viz[0], l.viz[1], l.viz[2], l.viz_delay, l.tonearms, l.sound, l.tray,
                 l.cache, l.ai, l.year, l.about,
             ];
             for card in cards.iter().chain(l.headers.iter()) {
                 assert!(card.x >= c.x && card.right() <= c.right(), "card escapes content: {card:?}");
                 assert!(card.w > 0 && card.h > 0, "empty rect: {card:?}");
             }
-            // Vertical order: header 0, mini, 3 visualizers, delay, header 1,
-            // sound, header 2, tray, header 3, cache, header 4, AI, header 5,
-            // year, about.
+            // Vertical order: header 0, mini, 3 visualizers, delay, tonearms,
+            // header 1, sound, header 2, tray, header 3, cache, header 4, AI,
+            // header 5, year, about.
             let order = [
                 l.headers[0], l.mini, l.viz[0], l.viz[1], l.viz[2], l.viz_delay,
-                l.headers[1], l.sound, l.headers[2], l.tray, l.headers[3], l.cache,
+                l.tonearms, l.headers[1], l.sound, l.headers[2], l.tray, l.headers[3], l.cache,
                 l.headers[4], l.ai, l.headers[5], l.year, l.about,
             ];
             for pair in order.windows(2) {
@@ -1404,6 +1465,36 @@ mod tests {
             let scrolled = settings_layout(c, dpi, 50);
             assert_eq!(scrolled.cache.y, l.cache.y - 50);
             assert_eq!(scrolled.headers[0].y, l.headers[0].y - 50);
+        }
+    }
+
+    #[test]
+    fn settings_tonearm_grid_inside_card_without_overlaps() {
+        use crate::ui::draw::TONEARM_SKINS;
+        for dpi in [96u32, 120, 144] {
+            let c = content_rect(1180 * dpi as i32 / 96, 760 * dpi as i32 / 96, dpi);
+            let l = settings_layout(c, dpi, 0);
+            let a = settings_area(c, dpi);
+            assert_eq!(l.tonearm_cards.len(), TONEARM_SKINS.len());
+            assert!(l.tonearms.bottom() < l.headers[1].y, "tonearms card overlaps sound header");
+            assert!(l.about.bottom() <= a.y + l.total_h, "about must fit total height");
+            let tc = l.tonearms;
+            for (i, card) in l.tonearm_cards.iter().enumerate() {
+                assert!(card.x >= tc.x && card.right() <= tc.right(), "card {i} escapes horizontally: {card:?}");
+                assert!(card.y >= tc.y && card.bottom() <= tc.bottom(), "card {i} escapes vertically: {card:?}");
+                assert!(card.w > 0 && card.h > 0, "empty tonearm card {i}: {card:?}");
+                for (j, other) in l.tonearm_cards.iter().enumerate().skip(i + 1) {
+                    let overlap = card.x < other.right()
+                        && other.x < card.right()
+                        && card.y < other.bottom()
+                        && other.y < card.bottom();
+                    assert!(!overlap, "tonearm cards {i} and {j} overlap: {card:?} {other:?}");
+                }
+            }
+            // 13 скинов в 5 колонок = 3 ряда, все достижимы прокруткой.
+            let max_scroll = (l.total_h - a.h).max(0);
+            let scrolled = settings_layout(c, dpi, max_scroll);
+            assert!(scrolled.tonearm_cards.iter().all(|r| r.bottom() <= scrolled.tonearms.bottom()));
         }
     }
 

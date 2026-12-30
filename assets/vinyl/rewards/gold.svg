@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 384 960" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"><defs>
+    <linearGradient id="gd-tube" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6b430c"/><stop offset=".22" stop-color="#c98f2a"/><stop offset=".45" stop-color="#fff3c4"/>
+      <stop offset=".62" stop-color="#f0c45a"/><stop offset=".82" stop-color="#b8791d"/><stop offset="1" stop-color="#5e3907"/>
+    </linearGradient>
+    <linearGradient id="gd-dark" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#33220f"/><stop offset=".55" stop-color="#1a1108"/><stop offset="1" stop-color="#0d0805"/></linearGradient>
+    <radialGradient id="gd-ball" cx=".35" cy=".3"><stop offset="0" stop-color="#fff9dd"/><stop offset=".4" stop-color="#f3c95f"/><stop offset=".8" stop-color="#a86c1a"/><stop offset="1" stop-color="#5a3606"/></radialGradient>
+    <radialGradient id="gd-ruby" cx=".35" cy=".3"><stop offset="0" stop-color="#ffb3c1"/><stop offset=".45" stop-color="#ff2d55"/><stop offset="1" stop-color="#6e0819"/></radialGradient>
+    <filter id="gd-blur" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="12"/></filter>
+    <filter id="gd-glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="4"/></filter>
+  </defs><g>
+    <ellipse cx="192" cy="460" rx="120" ry="380" fill="#ffb347" opacity=".10" filter="url(#gd-blur)"/>
+    <ellipse cx="226" cy="520" rx="36" ry="340" fill="#1a0f04" opacity=".4" filter="url(#gd-blur)"/>
+    <!-- plate -->
+    <circle cx="192" cy="168" r="114" fill="url(#gd-dark)" stroke="url(#gd-tube)" stroke-width="7"/>
+    <circle cx="192" cy="168" r="97" fill="none" stroke="url(#gd-tube)" stroke-width="1.8" opacity=".7"/>
+    <g fill="url(#gd-ball)" stroke="#4a2e06" stroke-width="1">
+      <circle cx="192" cy="68" r="6"/><circle cx="270" cy="216" r="6"/><circle cx="114" cy="216" r="6"/>
+    </g>
+    <!-- counterweight -->
+    <rect x="150" y="16" width="84" height="114" rx="22" fill="url(#gd-tube)" stroke="#3d2605" stroke-width="2.2"/>
+    <rect x="160" y="28" width="14" height="88" rx="7" fill="#ffffff" opacity=".32"/>
+    <g stroke="#5a3606" stroke-width="1.6" opacity=".55">
+      <line x1="152" y1="44" x2="232" y2="44"/><line x1="152" y1="58" x2="232" y2="58"/><line x1="152" y1="72" x2="232" y2="72"/>
+    </g>
+    <rect x="150" y="116" width="84" height="9" rx="4" fill="#3d2605" opacity=".7"/>
+    <!-- S-curve tube -->
+    <path d="M192 168 C 148 300, 246 430, 200 580 C 176 668, 202 760, 174 862" fill="none" stroke="#3d2605" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M192 168 C 148 300, 246 430, 200 580 C 176 668, 202 760, 174 862" fill="none" stroke="url(#gd-tube)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M192 168 C 148 300, 246 430, 200 580 C 176 668, 202 760, 174 862" fill="none" stroke="#fff8dc" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".8" transform="translate(-4 -2)"/>
+    <!-- glints -->
+    <path d="M156 283 Q157.56 294.44 169 296 Q157.56 297.56 156 309 Q154.44 297.56 143 296 Q154.44 294.44 156 283 Z" fill="#fff3c4" opacity="0.85"/><path d="M232 459 Q233.32 468.68 243 470 Q233.32 471.32 232 481 Q230.68 471.32 221 470 Q230.68 468.68 232 459 Z" fill="#fff8dc" opacity="0.8"/><path d="M168 629 Q169.32 638.68 179 640 Q169.32 641.32 168 651 Q166.68 641.32 157 640 Q166.68 638.68 168 629 Z" fill="#fff3c4" opacity="0.8"/><path d="M192 52 Q193.92 66.08 208 68 Q193.92 69.92 192 84 Q190.08 69.92 176 68 Q190.08 66.08 192 52 Z" fill="#fff" opacity="0.65"/>
+    <!-- pivot -->
+    <circle cx="192" cy="168" r="64" fill="url(#gd-ball)" stroke="#4a2e06" stroke-width="2.5"/>
+    <circle cx="192" cy="168" r="46" fill="none" stroke="#fff3c4" stroke-width="2" opacity=".4"/>
+    <circle cx="192" cy="168" r="15" fill="url(#gd-ruby)" stroke="#ffd0d8" stroke-width="1.6"/>
+    <ellipse cx="187" cy="162" rx="4.5" ry="2.6" fill="#fff" opacity=".85" transform="rotate(-30 187 162)"/>
+    <ellipse cx="176" cy="140" rx="14" ry="7" fill="#fff" opacity=".55" transform="rotate(-32 176 140)"/>
+    <!-- headshell -->
+    <g transform="rotate(10 190 800)">
+      <rect x="156" y="744" width="72" height="128" rx="13" fill="url(#gd-tube)" stroke="#3d2605" stroke-width="2.4"/>
+      <rect x="156" y="752" width="72" height="13" rx="5" fill="url(#gd-ruby)"/>
+      <rect x="163" y="780" width="12" height="78" rx="6" fill="#fff" opacity=".3"/>
+      <g stroke="#5a3606" stroke-width="1.4" opacity=".5"><line x1="160" y1="800" x2="224" y2="800"/><line x1="160" y1="818" x2="224" y2="818"/></g>
+      <path d="M168 848 l-9 10" stroke="#fff3c4" stroke-width="3.4" stroke-linecap="round"/>
+    </g>
+    <circle cx="160" cy="858" r="4.5" fill="#fff3c4" stroke="#8a5512" stroke-width="1"/></g></svg>

@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 384 960" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"><defs>
+    <linearGradient id="mo-silver" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#59606e"/><stop offset=".25" stop-color="#b7c0cf"/><stop offset=".45" stop-color="#ffffff"/>
+      <stop offset=".68" stop-color="#ccd3df"/><stop offset=".88" stop-color="#7c8595"/><stop offset="1" stop-color="#4b5261"/>
+    </linearGradient>
+    <radialGradient id="mo-ball" cx=".35" cy=".3"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#cfd6e2"/><stop offset=".85" stop-color="#7f8899"/><stop offset="1" stop-color="#4b5261"/></radialGradient>
+    <radialGradient id="mo-plate" cx=".4" cy=".35"><stop offset="0" stop-color="#1e2a46"/><stop offset=".6" stop-color="#0f1628"/><stop offset="1" stop-color="#070a14"/></radialGradient>
+    <radialGradient id="mo-moon" cx=".35" cy=".3"><stop offset="0" stop-color="#ffffff"/><stop offset=".5" stop-color="#dfe5ee"/><stop offset="1" stop-color="#8e98ab"/></radialGradient>
+    <radialGradient id="mo-pearl" cx=".35" cy=".3"><stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#f2ecdb"/><stop offset="1" stop-color="#b5a584"/></radialGradient>
+    <mask id="mo-crescent"><rect x="100" y="720" width="184" height="200" fill="#000"/><circle cx="190" cy="810" r="62" fill="#fff"/><circle cx="212" cy="792" r="56" fill="#000"/></mask>
+    <filter id="mo-blur" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="12"/></filter>
+    <filter id="mo-glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="4"/></filter>
+  </defs><g>
+    <ellipse cx="192" cy="460" rx="120" ry="380" fill="#9db6ff" opacity=".10" filter="url(#mo-blur)"/>
+    <ellipse cx="222" cy="520" rx="36" ry="340" fill="#050914" opacity=".45" filter="url(#mo-blur)"/>
+    <!-- plate -->
+    <circle cx="192" cy="168" r="114" fill="url(#mo-plate)" stroke="url(#mo-silver)" stroke-width="6"/>
+    <circle cx="192" cy="168" r="98" fill="none" stroke="rgba(200,215,255,.25)" stroke-width="1.4"/>
+    <circle cx="218.0" cy="168.0" r="0.8" fill="#dfe7ff" opacity="0.35"/><circle cx="145.6" cy="210.6" r="1.3" fill="#dfe7ff" opacity="0.50"/><circle cx="194.6" cy="138.1" r="1.8" fill="#dfe7ff" opacity="0.65"/><circle cx="232.9" cy="221.1" r="0.8" fill="#dfe7ff" opacity="0.80"/><circle cx="158.5" cy="162.2" r="1.3" fill="#dfe7ff" opacity="0.35"/><circle cx="251.7" cy="129.6" r="1.8" fill="#dfe7ff" opacity="0.50"/><circle cx="182.3" cy="204.8" r="0.8" fill="#dfe7ff" opacity="0.65"/><circle cx="157.0" cy="101.7" r="1.3" fill="#dfe7ff" opacity="0.80"/><circle cx="231.6" cy="182.1" r="1.8" fill="#dfe7ff" opacity="0.35"/><circle cx="119.2" cy="198.8" r="0.8" fill="#dfe7ff" opacity="0.50"/><circle cx="211.1" cy="126.2" r="1.3" fill="#dfe7ff" opacity="0.65"/><circle cx="217.7" cy="246.9" r="1.8" fill="#dfe7ff" opacity="0.80"/><circle cx="148.5" cy="143.4" r="0.8" fill="#dfe7ff" opacity="0.35"/><circle cx="276.7" cy="148.3" r="1.3" fill="#dfe7ff" opacity="0.50"/><circle cx="161.5" cy="212.6" r="1.8" fill="#dfe7ff" opacity="0.65"/><circle cx="179.0" cy="77.9" r="0.8" fill="#dfe7ff" opacity="0.80"/><circle cx="236.9" cy="204.7" r="1.3" fill="#dfe7ff" opacity="0.35"/><circle cx="97.2" cy="173.5" r="1.8" fill="#dfe7ff" opacity="0.50"/>
+    <path d="M150 120 A 56 56 0 1 0 196 224 A 44 44 0 1 1 150 120 Z" fill="rgba(220,230,255,.28)" stroke="rgba(230,238,255,.55)" stroke-width="1.6"/>
+    <path d="M192 53 Q193.8 66.2 207 68 Q193.8 69.8 192 83 Q190.2 69.8 177 68 Q190.2 66.2 192 53 Z" fill="#fff" opacity="0.7"/>
+    <!-- counterweight: moon ball -->
+    <circle cx="192" cy="70" r="52" fill="url(#mo-moon)" stroke="#6d7689" stroke-width="2.4"/>
+    <g fill="#aab4c8" opacity=".38">
+      <circle cx="172" cy="54" r="10"/><circle cx="206" cy="46" r="6"/><circle cx="212" cy="82" r="12"/><circle cx="178" cy="92" r="7"/><circle cx="196" cy="104" r="5"/>
+    </g>
+    <ellipse cx="174" cy="48" rx="16" ry="9" fill="#fff" opacity=".6" transform="rotate(-32 174 48)"/>
+    <rect x="170" y="116" width="44" height="14" rx="6" fill="url(#mo-silver)" stroke="#4b5261" stroke-width="1.6"/>
+    <!-- tube -->
+    <path d="M192 168 L192 748 L173 862" fill="none" stroke="#39404e" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M192 168 L192 748 L173 862" fill="none" stroke="url(#mo-silver)" stroke-width="21" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M182 190 L182 740" fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" opacity=".9"/>
+    <g fill="#fff" opacity=".85"><circle cx="184" cy="260" r="1.6"/><circle cx="199" cy="330" r="2.4000000000000004"/><circle cx="184" cy="420" r="1.6"/><circle cx="199" cy="520" r="2.4000000000000004"/><circle cx="184" cy="610" r="1.6"/><circle cx="199" cy="690" r="2.4000000000000004"/></g>
+    <path d="M160 340 Q161.2 348.8 170 350 Q161.2 351.2 160 360 Q158.8 351.2 150 350 Q158.8 348.8 160 340 Z" fill="#fff" opacity="0.8"/><path d="M232 468 Q233.44 478.56 244 480 Q233.44 481.44 232 492 Q230.56 481.44 220 480 Q230.56 478.56 232 468 Z" fill="#e6ecff" opacity="0.8"/><path d="M164 611 Q165.08 618.92 173 620 Q165.08 621.08 164 629 Q162.92 621.08 155 620 Q162.92 618.92 164 611 Z" fill="#fff" opacity="0.75"/>
+    <!-- pivot -->
+    <circle cx="192" cy="168" r="62" fill="url(#mo-ball)" stroke="#4b5261" stroke-width="2.4"/>
+    <circle cx="192" cy="168" r="45" fill="none" stroke="#ffffff" stroke-width="1.8" opacity=".55"/>
+    <circle cx="192" cy="168" r="12" fill="url(#mo-pearl)" stroke="#8a7a58" stroke-width="1.4"/>
+    <ellipse cx="176" cy="140" rx="14" ry="7" fill="#fff" opacity=".65" transform="rotate(-32 176 140)"/>
+    <!-- headshell: silver crescent + pearl stylus -->
+    <g transform="rotate(10 190 800)">
+      <rect x="176" y="736" width="28" height="34" rx="8" fill="url(#mo-silver)" stroke="#4b5261" stroke-width="1.8"/>
+      <circle cx="190" cy="810" r="62" fill="url(#mo-silver)" mask="url(#mo-crescent)"/>
+      <circle cx="190" cy="810" r="62" fill="none" stroke="url(#mo-silver)" stroke-width="1.6" opacity=".5"/>
+    </g>
+    <circle cx="160" cy="846" r="12" fill="#fff6dc" opacity=".45" filter="url(#mo-glow)"/>
+    <circle cx="160" cy="846" r="7.5" fill="url(#mo-pearl)" stroke="#fff" stroke-width="1.4"/>
+    <path d="M240 688 Q241.44 698.56 252 700 Q241.44 701.44 240 712 Q238.56 701.44 228 700 Q238.56 698.56 240 688 Z" fill="#fff" opacity="0.85"/><path d="M130 511 Q131.08 518.92 139 520 Q131.08 521.08 130 529 Q128.92 521.08 121 520 Q128.92 518.92 130 511 Z" fill="#fff" opacity="0.75"/></g></svg>

@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 384 960" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"><defs>
+    <linearGradient id="st-copper" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4a2110"/><stop offset=".22" stop-color="#a8552a"/><stop offset=".45" stop-color="#f0a868"/>
+      <stop offset=".6" stop-color="#ffd0a0"/><stop offset=".78" stop-color="#b8642c"/><stop offset="1" stop-color="#3d1a0b"/>
+    </linearGradient>
+    <linearGradient id="st-brass" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6e4a16"/><stop offset=".3" stop-color="#d9a84a"/><stop offset=".5" stop-color="#fff0b8"/><stop offset=".75" stop-color="#b6802f"/><stop offset="1" stop-color="#4a2f0b"/></linearGradient>
+    <linearGradient id="st-brassv" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#4a2f0b"/><stop offset=".25" stop-color="#b6802f"/><stop offset=".48" stop-color="#fff0b8"/><stop offset=".7" stop-color="#c9973f"/><stop offset="1" stop-color="#5e3d10"/></linearGradient>
+    <radialGradient id="st-iron" cx=".4" cy=".35"><stop offset="0" stop-color="#3c3f48"/><stop offset=".6" stop-color="#1c1d22"/><stop offset="1" stop-color="#0e0f12"/></radialGradient>
+    <linearGradient id="st-leather" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2a170d"/><stop offset=".35" stop-color="#5c3620"/><stop offset=".6" stop-color="#452616"/><stop offset="1" stop-color="#1f1009"/></linearGradient>
+    <radialGradient id="st-dial" cx=".45" cy=".4"><stop offset="0" stop-color="#fff7e0"/><stop offset=".7" stop-color="#e8d9b8"/><stop offset="1" stop-color="#b5a27a"/></radialGradient>
+    <filter id="st-blur" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="12"/></filter>
+    <filter id="st-glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="5"/></filter>
+  </defs><g>
+    <ellipse cx="192" cy="470" rx="120" ry="380" fill="#ff9e4a" opacity=".11" filter="url(#st-blur)"/>
+    <ellipse cx="224" cy="520" rx="36" ry="340" fill="#140a04" opacity=".42" filter="url(#st-blur)"/>
+    <!-- plate: big brass gear -->
+    <polygon points="304.0,168.0 303.2,181.3 282.8,182.7 280.3,194.0 297.2,206.3 292.0,218.5 272.3,212.9 266.1,222.6 277.8,240.0 268.7,249.6 252.1,237.6 242.9,244.6 248.0,265.0 236.1,270.9 224.7,254.0 213.6,257.4 211.4,278.3 198.3,279.8 193.3,260.0 181.7,259.4 172.6,278.3 159.6,275.2 161.7,254.9 151.1,250.4 136.0,265.0 124.9,257.7 133.9,239.3 125.4,231.4 106.2,240.0 98.3,229.3 113.0,215.1 107.7,204.8 86.8,206.3 83.0,193.6 101.6,185.2 100.2,173.8 80.0,168.0 80.8,154.7 101.2,153.3 103.7,142.0 86.8,129.7 92.0,117.5 111.7,123.1 117.9,113.4 106.2,96.0 115.3,86.4 131.9,98.4 141.1,91.4 136.0,71.0 147.9,65.1 159.3,82.0 170.4,78.6 172.6,57.7 185.7,56.2 190.7,76.0 202.3,76.6 211.4,57.7 224.4,60.8 222.3,81.1 232.9,85.6 248.0,71.0 259.1,78.3 250.1,96.7 258.6,104.6 277.8,96.0 285.7,106.7 271.0,120.9 276.3,131.2 297.2,129.7 301.0,142.4 282.4,150.8 283.8,162.2" fill="url(#st-brass)" stroke="#3d2605" stroke-width="3"/>
+    <circle cx="292.0" cy="168.0" r="3.2" fill="#ffe8b8" opacity=".6"/><circle cx="278.6" cy="218.0" r="3.2" fill="#ffe8b8" opacity=".6"/><circle cx="242.0" cy="254.6" r="3.2" fill="#ffe8b8" opacity=".6"/><circle cx="192.0" cy="268.0" r="3.2" fill="#ffe8b8" opacity=".6"/><circle cx="142.0" cy="254.6" r="3.2" fill="#ffe8b8" opacity=".6"/><circle cx="105.4" cy="218.0" r="3.2" fill="#ffe8b8" opacity=".6"/><circle cx="92.0" cy="168.0" r="3.2" fill="#ffe8b8" opacity=".6"/><circle cx="105.4" cy="118.0" r="3.2" fill="#ffe8b8" opacity=".6"/><circle cx="142.0" cy="81.4" r="3.2" fill="#ffe8b8" opacity=".6"/><circle cx="192.0" cy="68.0" r="3.2" fill="#ffe8b8" opacity=".6"/><circle cx="242.0" cy="81.4" r="3.2" fill="#ffe8b8" opacity=".6"/><circle cx="278.6" cy="118.0" r="3.2" fill="#ffe8b8" opacity=".6"/>
+    <g fill="#1a1512" stroke="#4a2f0b" stroke-width="2">
+      <circle cx="255.8" cy="185.0" r="12"/><circle cx="209.2" cy="231.7" r="12"/><circle cx="145.4" cy="214.8" r="12"/><circle cx="128.2" cy="151.0" r="12"/><circle cx="174.8" cy="104.3" r="12"/><circle cx="238.6" cy="121.2" r="12"/>
+    </g>
+    <circle cx="192" cy="168" r="52" fill="url(#st-iron)" stroke="url(#st-brass)" stroke-width="5"/>
+    <!-- counterweight: pressure gauge -->
+    <rect x="176" y="112" width="32" height="36" fill="url(#st-copper)" stroke="#3d1a0b" stroke-width="2"/>
+    <rect x="170" y="116" width="44" height="9" rx="3" fill="url(#st-brassv)" stroke="#4a2f0b" stroke-width="1.4"/>
+    <circle cx="192" cy="66" r="54" fill="url(#st-brassv)" stroke="#3d2605" stroke-width="3"/>
+    <circle cx="192" cy="66" r="43" fill="url(#st-dial)" stroke="#5a3d1a" stroke-width="2"/>
+    <line x1="169.0" y1="85.3" x2="160.6" y2="92.4" stroke="#3a2a18" stroke-width="2.6"/><line x1="162.9" y1="73.3" x2="156.1" y2="75.0" stroke="#3a2a18" stroke-width="1.6"/><line x1="162.7" y1="59.8" x2="155.8" y2="58.3" stroke="#3a2a18" stroke-width="1.6"/><line x1="168.4" y1="47.5" x2="162.8" y2="43.2" stroke="#3a2a18" stroke-width="1.6"/><line x1="178.8" y1="39.0" x2="175.8" y2="32.7" stroke="#3a2a18" stroke-width="1.6"/><line x1="192.0" y1="36.0" x2="192.0" y2="25.0" stroke="#3a2a18" stroke-width="2.6"/><line x1="205.2" y1="39.0" x2="208.2" y2="32.7" stroke="#3a2a18" stroke-width="1.6"/><line x1="215.6" y1="47.5" x2="221.2" y2="43.2" stroke="#3a2a18" stroke-width="1.6"/><line x1="221.3" y1="59.8" x2="228.2" y2="58.3" stroke="#3a2a18" stroke-width="1.6"/><line x1="221.1" y1="73.3" x2="227.9" y2="75.0" stroke="#3a2a18" stroke-width="1.6"/><line x1="215.0" y1="85.3" x2="223.4" y2="92.4" stroke="#3a2a18" stroke-width="2.6"/>
+    <line x1="192" y1="66" x2="216.1" y2="43.5" stroke="#b3261e" stroke-width="3.4" stroke-linecap="round"/>
+    <circle cx="192" cy="66" r="5.5" fill="#3a2a18"/>
+    <path d="M160 46 A 38 38 0 0 1 196 28" fill="none" stroke="#fff" stroke-width="3" opacity=".32" stroke-linecap="round"/>
+    <!-- tube -->
+    <path d="M192 168 L192 748 L173 862" fill="none" stroke="#2e1708" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M192 168 L192 748 L173 862" fill="none" stroke="url(#st-copper)" stroke-width="23" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M183 190 L183 740" fill="none" stroke="#ffd8b0" stroke-width="4" stroke-linecap="round" opacity=".65"/>
+    <g fill="#ffe8b8" opacity=".6"><circle cx="192" cy="240" r="2.8"/><circle cx="192" cy="320" r="2.8"/><circle cx="192" cy="400" r="2.8"/><circle cx="192" cy="560" r="2.8"/><circle cx="192" cy="640" r="2.8"/><circle cx="192" cy="700" r="2.8"/></g>
+    <!-- leather grip -->
+    <rect x="172" y="438" width="40" height="132" rx="10" fill="url(#st-leather)" stroke="#1a0d07" stroke-width="2"/>
+    <line x1="178" y1="446" x2="178" y2="562" stroke="#e2c08a" stroke-width="1.8" stroke-dasharray="5 5" opacity=".8"/>
+    <line x1="206" y1="446" x2="206" y2="562" stroke="#e2c08a" stroke-width="1.8" stroke-dasharray="5 5" opacity=".8"/>
+    <rect x="170" y="426" width="44" height="14" rx="5" fill="url(#st-brassv)" stroke="#4a2f0b" stroke-width="1.6"/>
+    <rect x="170" y="566" width="44" height="14" rx="5" fill="url(#st-brassv)" stroke="#4a2f0b" stroke-width="1.6"/>
+    <!-- pivot hub -->
+    <circle cx="192" cy="168" r="44" fill="url(#st-brassv)" stroke="#3d2605" stroke-width="2.4"/>
+    <circle cx="192" cy="168" r="26" fill="url(#st-iron)" stroke="url(#st-brass)" stroke-width="3"/>
+    <g fill="#ffe8b8" opacity=".75"><circle cx="227.0" cy="168.0" r="3"/><circle cx="209.5" cy="198.3" r="3"/><circle cx="174.5" cy="198.3" r="3"/><circle cx="157.0" cy="168.0" r="3"/><circle cx="174.5" cy="137.7" r="3"/><circle cx="209.5" cy="137.7" r="3"/></g>
+    <circle cx="192" cy="168" r="8" fill="#3a2a18"/>
+    <!-- small gear accent -->
+    <polygon points="266.0,330.0 265.3,336.4 258.0,336.6 256.0,341.3 260.3,347.6 256.0,352.4 250.0,348.3 245.5,350.9 245.3,358.5 239.0,359.8 236.6,353.0 231.4,352.5 226.7,358.5 220.9,355.9 223.0,348.9 219.0,345.5 211.7,347.6 208.5,342.1 214.3,337.7 213.1,332.6 206.0,330.0 206.7,323.6 214.0,323.4 216.0,318.7 211.7,312.4 216.0,307.6 222.0,311.7 226.5,309.1 226.7,301.5 233.0,300.2 235.4,307.0 240.6,307.5 245.3,301.5 251.1,304.1 249.0,311.1 253.0,314.5 260.3,312.4 263.5,317.9 257.7,322.3 258.9,327.4" fill="url(#st-brass)" stroke="#3d2605" stroke-width="2" opacity=".95"/>
+    <circle cx="236" cy="330" r="9" fill="#1a1512"/>
+    <!-- headshell -->
+    <g transform="rotate(10 190 800)">
+      <polygon points="160,744 224,744 233,780 222,868 160,868 152,780" fill="url(#st-iron)" stroke="url(#st-brass)" stroke-width="3"/>
+      <rect x="168" y="750" width="44" height="18" rx="4" fill="url(#st-brassv)" stroke="#4a2f0b" stroke-width="1.6"/>
+      <rect x="176" y="782" width="28" height="14" rx="7" fill="#ffb347" opacity=".85" filter="url(#st-glow)"/>
+      <rect x="176" y="782" width="28" height="14" rx="7" fill="#ffd9a0" stroke="#8a5a1a" stroke-width="1.6"/>
+      <g fill="#ffe8b8" opacity=".75"><circle cx="162" cy="772" r="2.6"/><circle cx="222" cy="772" r="2.6"/><circle cx="164" cy="850" r="2.6"/><circle cx="220" cy="850" r="2.6"/></g>
+      <path d="M168 854 l-9 10" stroke="#f3e2c0" stroke-width="3.2" stroke-linecap="round"/>
+    </g>
+    <circle cx="160" cy="864" r="4.4" fill="#ffd9a0"/>
+    <g fill="none" stroke="#c9973f" stroke-width="2" opacity=".35"><circle cx="140" cy="430" r="7"/><circle cx="246" cy="600" r="5"/></g></g></svg>
