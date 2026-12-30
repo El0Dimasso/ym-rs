@@ -485,7 +485,13 @@ fn main() {
         "play" => load_token().and_then(|t| cmd_play(&t, &rest)),
         "wave" => load_token().and_then(|t| cmd_wave(&t)),
         "volume" => cmd_volume(&rest),
-        "gui" => ym_rs::ui::run(&load_token().unwrap_or_default()),
+        "gui" => {
+            if ym_rs::updater::resume_pending_at_start() {
+                Ok(())
+            } else {
+                ym_rs::ui::run(&load_token().unwrap_or_default())
+            }
+        }
         other => Err(format!("неизвестная команда: {other}")),
     };
 

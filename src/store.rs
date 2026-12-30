@@ -122,6 +122,28 @@ pub fn toggle_pinned(list: &mut Vec<PinnedPlaylist>, owner_uid: &str, kind: u64)
     }
 }
 
+/// Toggles a pinned mix id; returns true when it is now pinned.
+pub fn toggle_pinned_mix(list: &mut Vec<String>, mix_id: &str) -> bool {
+    if let Some(pos) = list.iter().position(|x| x == mix_id) {
+        list.remove(pos);
+        false
+    } else {
+        list.push(mix_id.to_string());
+        true
+    }
+}
+
+/// Toggles a pinned radio seed id; returns true when it is now pinned.
+pub fn toggle_pinned_radio(list: &mut Vec<String>, seed_id: &str) -> bool {
+    if let Some(pos) = list.iter().position(|x| x == seed_id) {
+        list.remove(pos);
+        false
+    } else {
+        list.push(seed_id.to_string());
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// Активный локальный профиль: "yandex" (по умолчанию) или "spotify".
@@ -134,6 +156,10 @@ pub struct Settings {
     pub sidebar_collapsed: bool,
     /// Плейлисты, закреплённые в боковой панели (быстрый доступ).
     pub pinned_playlists: Vec<PinnedPlaylist>,
+    /// id закреплённых «Моих миксов» (crate::mixes::Mix::id), в порядке закрепления.
+    pub pinned_mixes: Vec<String>,
+    /// id (seed.id) закреплённых «Радио по треку».
+    pub pinned_radios: Vec<String>,
     pub close_to_tray: bool,
     pub cache_limit_mb: u64,
     /// Shows what is playing in Discord Rich Presence.
@@ -169,6 +195,8 @@ impl Default for Settings {
             pinned_spotify: Vec::new(),
             sidebar_collapsed: false,
             pinned_playlists: Vec::new(),
+            pinned_mixes: Vec::new(),
+            pinned_radios: Vec::new(),
             close_to_tray: true,
             cache_limit_mb: 3072,
             discord_rpc: true,
@@ -411,6 +439,8 @@ pub fn settings_to_json(s: &Settings) -> Value {
         "pinned_spotify": s.pinned_spotify,
         "sidebar_collapsed": s.sidebar_collapsed,
         "pinned_playlists": pinned,
+        "pinned_mixes": s.pinned_mixes,
+        "pinned_radios": s.pinned_radios,
         "close_to_tray": s.close_to_tray,
         "cache_limit_mb": s.cache_limit_mb,
         "discord_rpc": s.discord_rpc,
@@ -508,6 +538,36 @@ pub fn settings_from_json(v: &Value) -> Settings {
                 })
         })
         .unwrap_or_default();
+    let pinned_mixes: Vec<String> = v
+        .get("pinned_mixes")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .filter(|id| !id.is_empty())
+                .fold(Vec::new(), |mut acc, id| {
+                    if !acc.iter().any(|q: &String| q == id) {
+                        acc.push(id.to_string());
+                    }
+                    acc
+                })
+        })
+        .unwrap_or_default();
+    let pinned_radios: Vec<String> = v
+        .get("pinned_radios")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .filter(|id| !id.is_empty())
+                .fold(Vec::new(), |mut acc, id| {
+                    if !acc.iter().any(|q: &String| q == id) {
+                        acc.push(id.to_string());
+                    }
+                    acc
+                })
+        })
+        .unwrap_or_default();
     Settings {
         profile: v
             .get("profile")
@@ -527,6 +587,8 @@ pub fn settings_from_json(v: &Value) -> Settings {
             .and_then(|b| b.as_bool())
             .unwrap_or(false),
         pinned_playlists,
+        pinned_mixes,
+        pinned_radios,
         close_to_tray: v
             .get("close_to_tray")
             .and_then(|b| b.as_bool())
@@ -970,6 +1032,11 @@ mod tests {
                 PinnedPlaylist { uid: "1001".into(), kind: 3 },
                 PinnedPlaylist { uid: "42".into(), kind: 7 },
             ],
+            pinned_mixes: vec!["mix-a".into(), "mix-b".into()],
+            pinned_radios: vec!["seed-1".into(), "seed-2".into()],
+            update_check_enabled: true,
+            update_last_check_ms: 0,
+            update_skipped_version: String::new(),
         };
         assert_eq!(settings_from_json(&settings_to_json(&custom)), custom);
         let bad_profile = settings_from_json(&json!({"profile":"evil","pinned_spotify":"nope"}));
@@ -1022,6 +1089,45 @@ mod tests {
         assert_eq!(v["sidebar_collapsed"], true);
         assert_eq!(v["pinned_playlists"][0]["uid"], "1001");
         assert_eq!(settings_from_json(&v), s);
+    }
+
+    #[test] fn toggle_pinned_mix_roundtrip() {
+        let mut list = Vec::new();
+        assert!(toggle_pinned_mix(&mut list, "synthwave"));
+        assert!(toggle_pinned_mix(&mut list, "lofi"));
+        assert_eq!(list, vec!["synthwave".to_string(), "lofi".to_string()]);
+        assert!(!toggle_pinned_mix(&mut list, "synthwave"));
+        assert_eq!(list, vec!["lofi".to_string()]);
+        assert!(!toggle_pinned_mix(&mut list, "lofi"));
+        assert!(list.is_empty());
+    }
+
+    #[test] fn settings_pinned_mixes_roundtrip() {
+        let s = Settings {
+            pinned_mixes: vec!["b".into(), "a".into()],
+            pinned_radios: vec!["seed-b".into(), "seed-a".into()],
+            ..Settings::default()
+        };
+        let v = settings_to_json(&s);
+        assert_eq!(v["pinned_mixes"][0], "b");
+        assert_eq!(settings_from_json(&v), s);
+        let parsed = settings_from_json(&json!({
+            "pinned_mixes": ["b", "", "a", "b", 5],
+            "pinned_radios": ["seed-b", "seed-b", "", "seed-a", null],
+        }));
+        assert_eq!(parsed.pinned_mixes, vec!["b".to_string(), "a".to_string()]);
+        assert_eq!(parsed.pinned_radios, vec!["seed-b".to_string(), "seed-a".to_string()]);
+        let garbage = settings_from_json(&json!({"pinned_mixes": "nope", "pinned_radios": 7}));
+        assert!(garbage.pinned_mixes.is_empty() && garbage.pinned_radios.is_empty());
+    }
+
+    #[test] fn toggle_pinned_radio_roundtrip() {
+        let mut list = Vec::new();
+        assert!(toggle_pinned_radio(&mut list, "s1"));
+        assert!(toggle_pinned_radio(&mut list, "s2"));
+        assert_eq!(list, vec!["s1".to_string(), "s2".to_string()]);
+        assert!(!toggle_pinned_radio(&mut list, "s1"));
+        assert_eq!(list, vec!["s2".to_string()]);
     }
 
     #[test] fn toggle_pinned_adds_removes_and_keeps_order() {

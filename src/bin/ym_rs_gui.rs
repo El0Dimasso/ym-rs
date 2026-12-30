@@ -30,6 +30,11 @@ fn fail(msg: &str) {
 }
 
 fn main() {
+    // Self-updater: if a verified update is waiting, swap the exe, start the
+    // new version and exit the old process before any window is created.
+    if ym_rs::updater::resume_pending_at_start() {
+        std::process::exit(0);
+    }
     // No saved token is not an error: the window opens with the Yandex
     // sign-in overlay (OAuth device flow) and saves the token after login.
     let token = ym_rs::load_token().unwrap_or_default();

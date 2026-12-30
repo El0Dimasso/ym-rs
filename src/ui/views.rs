@@ -701,6 +701,32 @@ fn nav_item(
     app.hits.add(r, hit);
 }
 
+/// Строка списка сайдбара с коллажем из обложек (закреплённый микс).
+#[allow(clippy::too_many_arguments)]
+fn nav_item_collage(app: &mut App, g: &G, r: Rect, tracks: &[api::Track], label: &str, active: bool, hit: Hit, dpi: u32, f: &Font) {
+    let amt = app.hover_amt(&hit);
+    let hovered = amt > 0.0;
+    let pressed = app.pressed.as_ref() == Some(&hit);
+    let radius = s(7, dpi) as f32;
+    if pressed {
+        g.fill_round(r, radius, theme::CARD_HOVER);
+    } else if active {
+        g.fill_round(r, radius, theme::ROW_ACTIVE);
+    } else if hovered {
+        g.fill_round(r, radius, theme::mix(theme::PANEL, theme::CARD, amt));
+    }
+    if active {
+        g.fill_round(Rect::new(r.x, r.y + s(8, dpi), s(3, dpi), r.h - s(16, dpi)), s(2, dpi) as f32, theme::ACCENT);
+    }
+    let text_color = if active { theme::TEXT } else { theme::mix(theme::TEXT_DIM, theme::TEXT, amt) };
+    let csz = s(22, dpi);
+    let cr = Rect::new(r.x + s(10, dpi), r.y + (r.h - csz) / 2, csz, csz);
+    paint_mix_collage(app, g, cr, dpi, tracks);
+    let tx = cr.right() + s(9, dpi);
+    g.text(label, f, Rect::new(tx, r.y, (r.right() - s(10, dpi) - tx).max(0), r.h), text_color, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+    app.hits.add(r, hit);
+}
+
 /// Метаданные закреплённого плейлиста для панели: из известных данных приложения
 /// или заглушка «Плейлист» (если плейлист ещё не подгружен).
 fn pinned_playlist_meta(app: &App, p: &crate::store::PinnedPlaylist) -> api::Playlist {
@@ -807,6 +833,8 @@ fn paint_sidebar(app: &mut App, g: &G, l: &Layout) {
         let sp_active = crate::is_spotify_profile();
         let pinned = app.settings.pinned_playlists.clone();
         let pinned_sp = app.settings.pinned_spotify.clone();
+        let pinned_mixes = app.settings.pinned_mixes.clone();
+        let pinned_radios = app.settings.pinned_radios.clone();
         let csz = s(44, dpi);
         let cstep = s(52, dpi);
         let ccx = sb.x + (sb.w - csz) / 2;
@@ -849,6 +877,47 @@ fn paint_sidebar(app: &mut App, g: &G, l: &Layout) {
                 }
                 if active {
                     g.stroke_round(r, rad, theme::ACCENT, s(2, dpi) as f32);
+                }
+                app.hits.add(r, hit);
+                y += cstep;
+            }
+            for (pi, id) in pinned_mixes.iter().enumerate() {
+                let Some(m) = app.mixes.iter().find(|m| &m.id == id).cloned() else { continue };
+                if y + csz > bottom_limit {
+                    break;
+                }
+                let r = Rect::new(ccx, y, csz, csz);
+                let rad = s(10, dpi) as f32;
+                let hit = Hit::SidebarMix(pi);
+                let amt = app.hover_amt(&hit);
+                if amt > 0.0 {
+                    g.fill_round(r, rad, theme::mix(theme::PANEL, theme::CARD, amt));
+                }
+                paint_mix_collage(app, g, r.inset(s(2, dpi)), dpi, &m.tracks);
+                if cur == View::Mix(id.clone()) {
+                    g.stroke_round(r, rad, theme::ACCENT, s(2, dpi).max(1) as f32);
+                }
+                app.hits.add(r, hit);
+                y += cstep;
+            }
+            for (ri, id) in pinned_radios.iter().enumerate() {
+                let Some(radio) = app.saved_radios.iter().find(|r| &r.seed.id == id).cloned() else { continue };
+                if y + csz > bottom_limit {
+                    break;
+                }
+                let r = Rect::new(ccx, y, csz, csz);
+                let rad = s(10, dpi) as f32;
+                let hit = Hit::SidebarRadio(ri);
+                let amt = app.hover_amt(&hit);
+                if amt > 0.0 {
+                    g.fill_round(r, rad, theme::mix(theme::PANEL, theme::CARD, amt));
+                }
+                if !draw_cover(app, g, r, rad, &radio.seed.cover_uri) {
+                    g.fill_round(r, rad, theme::CARD);
+                    icons::draw_cached(g, Icon::Shuffle, r.inset(s(12, dpi)), theme::TEXT_DIM);
+                }
+                if cur == View::Radio(id.clone()) {
+                    g.stroke_round(r, rad, theme::ACCENT, s(2, dpi).max(1) as f32);
                 }
                 app.hits.add(r, hit);
                 y += cstep;
@@ -928,6 +997,8 @@ fn paint_sidebar(app: &mut App, g: &G, l: &Layout) {
         let sp_active = crate::is_spotify_profile();
         let pinned = app.settings.pinned_playlists.clone();
         let pinned_sp = app.settings.pinned_spotify.clone();
+        let pinned_mixes = app.settings.pinned_mixes.clone();
+        let pinned_radios = app.settings.pinned_radios.clone();
         if sp_active {
             if pinned_sp.is_empty() {
                 let f_hint = Font::new(sf(10, dpi), false);
@@ -955,7 +1026,7 @@ fn paint_sidebar(app: &mut App, g: &G, l: &Layout) {
                     y += pl_h;
                 }
             }
-        } else if pinned.is_empty() {
+        } else if pinned.is_empty() && pinned_mixes.is_empty() && pinned_radios.is_empty() {
             let f_hint = Font::new(sf(10, dpi), false);
             let hw = w - s(16, dpi);
             g.text("ПКМ по плейлисту →", &f_hint, Rect::new(x + s(8, dpi), y, hw, s(16, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
@@ -977,6 +1048,25 @@ fn paint_sidebar(app: &mut App, g: &G, l: &Layout) {
                 let r = Rect::new(x, y, w, pl_h);
                 let cover = meta.cover_uri.clone();
                 nav_item(app, g, r, None, Some(&cover), &meta.title, active, hit, dpi, &f_pl);
+                y += pl_h;
+            }
+            for (pi, id) in pinned_mixes.iter().enumerate() {
+                let Some(m) = app.mixes.iter().find(|m| &m.id == id).cloned() else { continue };
+                if y + pl_h > limit {
+                    break;
+                }
+                let r = Rect::new(x, y, w, pl_h);
+                nav_item_collage(app, g, r, &m.tracks, &m.title, cur == View::Mix(id.clone()), Hit::SidebarMix(pi), dpi, &f_pl);
+                y += pl_h;
+            }
+            for (ri, id) in pinned_radios.iter().enumerate() {
+                let Some(radio) = app.saved_radios.iter().find(|r| &r.seed.id == id).cloned() else { continue };
+                if y + pl_h > limit {
+                    break;
+                }
+                let r = Rect::new(x, y, w, pl_h);
+                let label = crate::radios::list_title(&radio);
+                nav_item(app, g, r, None, Some(radio.seed.cover_uri.as_str()), &label, cur == View::Radio(id.clone()), Hit::SidebarRadio(ri), dpi, &f_pl);
                 y += pl_h;
             }
         }
@@ -1101,6 +1191,7 @@ fn paint_content(app: &mut App, g: &G, l: &Layout) {
         View::Collection => paint_collection(app, g, c, dpi),
         View::Playlist { owner_uid, kind } => paint_playlist(app, g, c, dpi, &owner_uid, kind),
         View::Mix(id) => paint_mix(app, g, c, dpi, &id),
+        View::Radio(id) => paint_radio(app, g, c, dpi, &id),
         View::Album(id) => paint_album(app, g, c, dpi, &id),
         View::Artist(id) => paint_artist(app, g, c, dpi, &id),
         View::SpPlaylist => paint_sp_playlist(app, g, c, dpi),
@@ -2653,7 +2744,90 @@ fn paint_wave(app: &mut App, g: &G, c: Rect, dpi: u32) {
             top += s(6, dpi);
         }
     }
-    paint_rows(app, g, c, dpi, top);
+    let has_radios = !app.saved_radios.is_empty();
+    if !has_radios {
+        paint_rows(app, g, c, dpi, top);
+        return;
+    }
+    let n = app.rows.len();
+    let row_h = s(56, dpi);
+    let sep_h = if wave_rows_have_sep(app) { s(24, dpi) } else { 0 };
+    let base_rows = if n == 0 { s(56, dpi) } else { n as i32 * row_h + sep_h };
+    let gap = s(16, dpi);
+    let sec_head = s(24, dpi);
+    let sec_bottom = s(18, dpi);
+    let section_h = sec_head + app.saved_radios.len() as i32 * row_h + sec_bottom;
+    let extra_h = gap + section_h;
+    paint_rows_ext(app, g, c, dpi, top, extra_h);
+    let list = Rect::new(c.x + s(12, dpi), top, (c.w - s(24, dpi)).max(0), (c.bottom() - top).max(0));
+    let total = base_rows + extra_h;
+    clamp_scroll(app, list, total);
+    let scroll = app.scroll_px();
+    let footer_top = top + base_rows + gap - scroll;
+    let y0 = footer_top + sec_head;
+    if y0 + app.saved_radios.len() as i32 * row_h > list.y && footer_top < list.bottom() {
+        g.clip(list);
+        if footer_top + sec_head > list.y {
+            let f_sec = Font::new(sf(10, dpi), true);
+            g.text(
+                "МОИ РАДИО",
+                &f_sec,
+                Rect::new(list.x + s(8, dpi), footer_top, list.w - s(16, dpi), sec_head),
+                theme::TEXT_DIM,
+                TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS,
+            );
+        }
+        let radios = app.saved_radios.clone();
+        let f_title = Font::new(sf(13, dpi), true);
+        let f_sub = Font::new(sf(11, dpi), false);
+        for (idx, radio) in radios.iter().enumerate() {
+            let y = y0 + idx as i32 * row_h;
+            if y >= list.bottom() {
+                break;
+            }
+            if y + row_h <= list.y {
+                continue;
+            }
+            let r = Rect::new(list.x, y, list.w, row_h);
+            let hit = Hit::RadioRow(idx);
+            let amt = app.hover_amt(&hit);
+            if amt > 0.0 {
+                g.fill_round(Rect::new(r.x + s(4, dpi), r.y + s(2, dpi), r.w - s(8, dpi), r.h - s(4, dpi)), s(8, dpi) as f32, theme::mix(theme::BG, theme::CARD, amt));
+            }
+            let cs = s(38, dpi);
+            let cr = Rect::new(r.x + s(18, dpi), r.y + (r.h - cs) / 2, cs, cs);
+            let crad = s(6, dpi) as f32;
+            if !draw_cover(app, g, cr, crad, &radio.seed.cover_uri) {
+                g.fill_round(cr, crad, theme::CARD);
+                icons::draw_cached(g, Icon::Shuffle, cr.inset(s(10, dpi)), theme::TEXT_DIM);
+            }
+            let tx = cr.right() + s(12, dpi);
+            let tw = (r.right() - s(12, dpi) - tx).max(0);
+            let label = crate::radios::list_title(radio);
+            g.text(&label, &f_title, Rect::new(tx, r.y + s(7, dpi), tw, s(20, dpi)), theme::TEXT, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+            let sub = tracks_word(radio.tracks.len());
+            g.text(&sub, &f_sub, Rect::new(tx, r.y + s(28, dpi), tw, s(18, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+            add_hit(app, r, list, hit);
+        }
+        g.reset_clip();
+    }
+}
+
+/// Есть ли в текущем списке «Моей волны» разделитель радио-хвоста.
+fn wave_rows_have_sep(app: &App) -> bool {
+    let n = app.rows.len();
+    if n == 0 || app.queue_ctx.as_ref() != Some(&app.view) {
+        return false;
+    }
+    let Some(q) = app.queue.as_ref() else { return false };
+    if q.items.len() < n || !q.items.iter().zip(app.rows.iter()).all(|(a, b)| a.id == b.id) {
+        return false;
+    }
+    let mut p = n;
+    while p > 0 && q.is_radio_item(p - 1) {
+        p -= 1;
+    }
+    p > 0 && p < n
 }
 
 /// Collapsible «Подобрать станции с помощью ИИ» strip and its expanded panel:
@@ -3326,6 +3500,70 @@ fn paint_mix(app: &mut App, g: &G, c: Rect, dpi: u32, id: &str) {
     if !subtitle.is_empty() {
         g.text(&subtitle, &f_sub, Rect::new(tx, y + s(58, dpi), tw, s(18, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
     }
+    let (pin_hint, pin_col) = if app.is_mix_pinned(id) {
+        ("Закреплён на панели", theme::ACCENT)
+    } else {
+        ("ПКМ по странице — закрепить на панели", theme::TEXT_DIM)
+    };
+    g.text(pin_hint, &f_sub, Rect::new(tx, y + s(78, dpi), tw, s(18, dpi)), pin_col, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+
+    let bh = s(30, dpi);
+    let by = cr.bottom() - bh - s(2, dpi);
+    let r1 = Rect::new(tx, by, s(112, dpi).min(tw), bh);
+    button(app, g, r1, "Слушать", Some(Icon::Play), Hit::PlayAll, true, dpi);
+    let r2x = r1.right() + s(10, dpi);
+    let w2 = s(124, dpi).min((tx + tw - r2x).max(0));
+    if w2 > s(60, dpi) {
+        let r2 = Rect::new(r2x, by, w2, bh);
+        button(app, g, r2, "Перемешать", None, Hit::ShuffleAll, false, dpi);
+    }
+    paint_rows(app, g, c, dpi, cr.bottom() + s(14, dpi));
+}
+
+fn paint_radio(app: &mut App, g: &G, c: Rect, dpi: u32, seed_id: &str) {
+    let view = View::Radio(seed_id.to_string());
+    let radio = app.saved_radios.iter().find(|r| r.seed.id == seed_id).cloned();
+    let rows_here = app.rows_source.as_ref() == Some(&view);
+    let (title, cover_uri, artist, mut pcount, updated_ms, hint) = match &radio {
+        Some(r) => (r.seed.title.clone(), r.seed.cover_uri.clone(), r.seed.artist.clone(), r.tracks.len(), r.updated_ms, false),
+        None => ("Радио".to_string(), String::new(), String::new(), 0, 0, true),
+    };
+    if rows_here && !app.rows.is_empty() {
+        pcount = app.rows.len();
+    }
+    let cover = s(132, dpi);
+    let x = c.x + s(24, dpi);
+    let y = c.y + s(20, dpi);
+    let cr = Rect::new(x, y, cover, cover);
+    let cov_radius = s(10, dpi) as f32;
+    g.fill_round(cr, cov_radius, theme::CARD);
+    if hint || !draw_cover(app, g, cr, cov_radius, &cover_uri) {
+        g.fill_round(cr, cov_radius, theme::CARD);
+        icons::draw_cached(g, Icon::Shuffle, cr.inset(s(38, dpi)), theme::TEXT_DIM);
+    }
+    let tx = cr.right() + s(20, dpi);
+    let tw = (c.right() - s(24, dpi) - tx).max(0);
+    let f_title = Font::new(sf(26, dpi), true);
+    let f_sub = Font::new(sf(12, dpi), false);
+    g.text(&title, &f_title, Rect::new(tx, y + s(2, dpi), tw, s(34, dpi)), theme::TEXT, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+    let mut sub = "Радио по треку".to_string();
+    if !artist.trim().is_empty() {
+        sub.push_str(" · ");
+        sub.push_str(&artist);
+    }
+    sub.push_str(" · ");
+    sub.push_str(&tracks_word(pcount));
+    if updated_ms > 0 {
+        sub.push_str(" · Обновлено ");
+        sub.push_str(&crate::weekly::fmt_day(updated_ms));
+    }
+    g.text(&sub, &f_sub, Rect::new(tx, y + s(38, dpi), tw, s(18, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+    let (pin_hint, pin_col) = if app.is_radio_pinned(seed_id) {
+        ("Закреплён на панели", theme::ACCENT)
+    } else {
+        ("ПКМ по странице — закрепить на панели", theme::TEXT_DIM)
+    };
+    g.text(pin_hint, &f_sub, Rect::new(tx, y + s(58, dpi), tw, s(18, dpi)), pin_col, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
 
     let bh = s(30, dpi);
     let by = cr.bottom() - bh - s(2, dpi);
@@ -3374,12 +3612,20 @@ fn paint_playlist(app: &mut App, g: &G, c: Rect, dpi: u32, owner_uid: &str, kind
     g.text(&title, &f_title, Rect::new(tx, y + s(2, dpi), tw, s(34, dpi)), theme::TEXT, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
     let sub = if pcount == 0 { "Плейлист · Пока пусто".to_string() } else { format!("Плейлист · {}", tracks_word(pcount)) };
     g.text(&sub, &f_sub, Rect::new(tx, y + s(38, dpi), tw, s(18, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+    let weekly_ms: Option<u64> = app.weekly.as_ref().and_then(|f| {
+        crate::weekly::find_playlist(f, owner_uid, kind).map(|_| f.updated_ms)
+    });
+    if let Some(ms) = weekly_ms {
+        let line = if ms > 0 { format!("Обновлено {}", crate::weekly::fmt_day(ms)) } else { "Обновлено —".to_string() };
+        g.text(&line, &f_sub, Rect::new(tx, y + s(58, dpi), tw, s(18, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+    }
     let (pin_hint, pin_col) = if app.is_playlist_pinned(owner_uid, kind) {
         ("Закреплён на панели", theme::ACCENT)
     } else {
         ("ПКМ по странице — закрепить на панели", theme::TEXT_DIM)
     };
-    g.text(pin_hint, &f_sub, Rect::new(tx, y + s(58, dpi), tw, s(18, dpi)), pin_col, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+    let pin_y = if weekly_ms.is_some() { y + s(76, dpi) } else { y + s(58, dpi) };
+    g.text(pin_hint, &f_sub, Rect::new(tx, pin_y, tw, s(18, dpi)), pin_col, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
 
     let bh = s(30, dpi);
     let by = cr.bottom() - bh - s(2, dpi);
@@ -3500,6 +3746,12 @@ fn paint_track_list(app: &mut App, g: &G, clip: Rect, dpi: u32, x: i32, w: i32, 
 /// Paints the scrollable track list of the current screen between `top` and
 /// the bottom of the content area. Adds `Hit::TrackRow` for visible rows only.
 fn paint_rows(app: &mut App, g: &G, c: Rect, dpi: u32, top: i32) {
+    paint_rows_ext(app, g, c, dpi, top, 0);
+}
+
+/// Like `paint_rows`, but reserves `extra_h` px below the track list for a
+/// footer painted by the caller (e.g. saved radios on the Wave page).
+fn paint_rows_ext(app: &mut App, g: &G, c: Rect, dpi: u32, top: i32, extra_h: i32) {
     let list = Rect::new(c.x + s(12, dpi), top, (c.w - s(24, dpi)).max(0), (c.bottom() - top).max(0));
     if list.h <= 0 || list.w <= 0 {
         return;
@@ -3526,7 +3778,7 @@ fn paint_rows(app: &mut App, g: &G, c: Rect, dpi: u32, top: i32) {
         }
     }
     let sep_h = if sep.is_some() { s(24, dpi) } else { 0 };
-    let total = n as i32 * row_h + sep_h;
+    let total = n as i32 * row_h + sep_h + extra_h.max(0);
     clamp_scroll(app, list, total);
     let scroll = app.scroll_px();
 
@@ -5157,6 +5409,197 @@ fn paint_queue_panel_with(
         }
     }
     g.reset_clip();
+}
+
+/// Модальный оверлей обновления поверх всего окна (затемнение 0xAA000000).
+/// Рисуется только в полном кадре (`paint`), пока `app.update.modal()`.
+fn paint_update_overlay(app: &mut App, g: &G) {
+    use crate::updater::UpdatePhase;
+    let dpi = app.dpi;
+    let w = app.width;
+    let h = app.height;
+    if w <= 0 || h <= 0 {
+        return;
+    }
+    let whole = Rect::new(0, 0, w, h);
+    g.fill_rect(whole, 0xAA000000);
+    let cw = s(520, dpi).min(w - s(32, dpi)).max(s(300, dpi));
+    let ch = s(330, dpi).min(h - s(32, dpi)).max(s(240, dpi));
+    let card = Rect::new((w - cw) / 2, (h - ch) / 2, cw, ch);
+    g.fill_round(card, s(18, dpi) as f32, theme::CARD);
+    g.stroke_round(card, s(18, dpi) as f32, theme::BORDER, 1.0);
+    let pad = s(22, dpi);
+    let f_title = Font::new(sf(18, dpi), true);
+    let f_text = Font::new(sf(12, dpi), false);
+    let f_small = Font::new(sf(10, dpi), false);
+    let phase = app.update.phase;
+    let info = app.update.info.clone();
+    let version = info.as_ref().map(|i| i.version.clone()).unwrap_or_default();
+    let title = match phase {
+        UpdatePhase::Available => "Доступно обновление",
+        UpdatePhase::Downloading => "Загрузка обновления",
+        UpdatePhase::Ready => "Обновление готово",
+        UpdatePhase::Error => "Не удалось обновить",
+        UpdatePhase::Idle => "Обновления",
+    };
+    let title_col = if phase == UpdatePhase::Error { theme::ERROR } else { theme::TEXT };
+    g.text(
+        title,
+        &f_title,
+        Rect::new(card.x + pad, card.y + s(20, dpi), card.w - 2 * pad, s(28, dpi)),
+        title_col,
+        TextFlags::CENTER | TextFlags::VCENTER,
+    );
+    let subtitle = match phase {
+        UpdatePhase::Available => format!("ym-rs {version} · у вас {}", crate::updater::CURRENT_VERSION),
+        UpdatePhase::Downloading => format!("ym-rs {version} · скачиваем с GitHub Releases"),
+        UpdatePhase::Ready => format!("ym-rs {version} скачана и проверена"),
+        UpdatePhase::Error => "Проверьте подключение к интернету и попробуйте ещё раз".to_string(),
+        UpdatePhase::Idle => String::new(),
+    };
+    if !subtitle.is_empty() {
+        g.text(
+            &subtitle,
+            &f_text,
+            Rect::new(card.x + pad, card.y + s(50, dpi), card.w - 2 * pad, s(18, dpi)),
+            theme::TEXT_DIM,
+            TextFlags::CENTER | TextFlags::VCENTER,
+        );
+    }
+    let has_skip = matches!(phase, UpdatePhase::Available);
+    let reserve_bottom = if has_skip { s(96, dpi) } else { s(72, dpi) };
+    let body = Rect::new(
+        card.x + pad,
+        card.y + s(86, dpi),
+        card.w - 2 * pad,
+        (ch - s(86, dpi) - reserve_bottom).max(s(40, dpi)),
+    );
+    match phase {
+        UpdatePhase::Available | UpdatePhase::Ready | UpdatePhase::Error => {
+            let text = match phase {
+                UpdatePhase::Available => {
+                    let notes = info
+                        .as_ref()
+                        .map(|i| i.notes.trim().replace('\r', ""))
+                        .unwrap_or_default();
+                    if notes.is_empty() {
+                        "Новая версия уже опубликована на GitHub. Нажмите «Обновить» — файл скачается и проверится автоматически.".to_string()
+                    } else if notes.chars().count() > 700 {
+                        notes.chars().take(700).collect::<String>() + "…"
+                    } else {
+                        notes
+                    }
+                }
+                UpdatePhase::Ready => "Перезапустите приложение, чтобы перейти на новую версию. Если выбрать «При следующем запуске», обновление установится само при следующем открытии ym-rs.".to_string(),
+                _ => app
+                    .update
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "Не удалось скачать обновление.".to_string()),
+            };
+            let col = if phase == UpdatePhase::Error { theme::TEXT } else { theme::TEXT_DIM };
+            if !text.trim().is_empty() {
+                g.text(text.trim(), &f_text, body, col, TextFlags::LEFT | TextFlags::WRAP);
+            }
+        }
+        UpdatePhase::Downloading => {
+            let done = app.update.done;
+            let total = app.update.total;
+            let frac = if total > 0 {
+                (done as f32 / total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let track = Rect::new(body.x, body.y + s(14, dpi), body.w, s(10, dpi));
+            g.fill_round(track, s(5, dpi) as f32, theme::CARD_HOVER);
+            let fill_w = ((body.w as f32) * frac).round() as i32;
+            if fill_w > 0 {
+                g.fill_round(
+                    Rect::new(track.x, track.y, fill_w.max(s(6, dpi)), track.h),
+                    s(5, dpi) as f32,
+                    theme::ACCENT,
+                );
+            }
+            let line = if total > 0 {
+                format!(
+                    "{:.1} / {:.1} МБ · {}%",
+                    done as f64 / 1_048_576.0,
+                    total as f64 / 1_048_576.0,
+                    (frac * 100.0).round() as i32
+                )
+            } else {
+                format!("{:.1} МБ скачано", done as f64 / 1_048_576.0)
+            };
+            g.text(
+                &line,
+                &f_small,
+                Rect::new(body.x, track.bottom() + s(8, dpi), body.w, s(16, dpi)),
+                theme::TEXT_DIM,
+                TextFlags::CENTER | TextFlags::VCENTER,
+            );
+            g.text(
+                "После загрузки файл проверится по SHA-256 из SHA256SUMS.txt.",
+                &f_small,
+                Rect::new(body.x, track.bottom() + s(28, dpi), body.w, s(16, dpi)),
+                theme::TEXT_DIM,
+                TextFlags::CENTER | TextFlags::VCENTER,
+            );
+        }
+        UpdatePhase::Idle => {}
+    }
+    // Кнопки внизу карточки.
+    let bh = s(34, dpi);
+    let gap = s(8, dpi);
+    let right = card.right() - pad;
+    let primary_w = s(190, dpi);
+    let secondary_w = s(180, dpi);
+    let skip_h = if has_skip { s(22, dpi) } else { 0 };
+    let by = card.bottom() - pad - bh - skip_h;
+    match phase {
+        UpdatePhase::Available => {
+            let r_primary = Rect::new(right - primary_w, by, primary_w, bh);
+            let r_later = Rect::new(r_primary.x - gap - secondary_w, by, secondary_w, bh);
+            button_clipped(app, g, r_later, "Позже", None, Hit::UpdateLater, false, dpi, whole);
+            button_clipped(app, g, r_primary, "Обновить", None, Hit::UpdateInstall, true, dpi, whole);
+            // Строка «Пропустить эту версию».
+            let fy = card.bottom() - pad - skip_h + s(2, dpi);
+            let skip_rect = Rect::new(card.x + pad, fy, card.w - 2 * pad, skip_h);
+            let amt = app.hover_amt(&Hit::UpdateSkip);
+            let col = theme::mix(theme::TEXT_DIM, theme::TEXT, amt);
+            g.text("Пропустить эту версию", &f_small, skip_rect, col, TextFlags::CENTER | TextFlags::VCENTER);
+            add_hit(app, skip_rect, whole, Hit::UpdateSkip);
+        }
+        UpdatePhase::Downloading => {
+            let r_hide = Rect::new(right - s(140, dpi), by, s(140, dpi), bh);
+            button_clipped(app, g, r_hide, "Скрыть", None, Hit::UpdateLater, false, dpi, whole);
+        }
+        UpdatePhase::Ready => {
+            let restart_w = s(190, dpi);
+            let next_w = s(200, dpi);
+            let r_restart = Rect::new(right - restart_w, by, restart_w, bh);
+            let r_next = Rect::new(r_restart.x - gap - next_w, by, next_w, bh);
+            button_clipped(app, g, r_next, "При следующем запуске", None, Hit::UpdateNextLaunch, false, dpi, whole);
+            button_clipped(app, g, r_restart, "Перезапустить сейчас", None, Hit::UpdateRestart, true, dpi, whole);
+        }
+        UpdatePhase::Error => {
+            let retry_w = s(120, dpi);
+            let page_w = s(190, dpi);
+            let later_w = s(100, dpi);
+            let r_retry = Rect::new(right - retry_w, by, retry_w, bh);
+            button_clipped(app, g, r_retry, "Повторить", None, Hit::UpdateRetry, true, dpi, whole);
+            let has_page = info.as_ref().map(|i| !i.html_url.is_empty()).unwrap_or(false);
+            if has_page {
+                let r_page = Rect::new(r_retry.x - gap - page_w, by, page_w, bh);
+                button_clipped(app, g, r_page, "Открыть страницу релиза", None, Hit::UpdateOpenPage, false, dpi, whole);
+                let r_later = Rect::new(r_page.x - gap - later_w, by, later_w, bh);
+                button_clipped(app, g, r_later, "Позже", None, Hit::UpdateLater, false, dpi, whole);
+            } else {
+                let r_later = Rect::new(r_retry.x - gap - later_w, by, later_w, bh);
+                button_clipped(app, g, r_later, "Позже", None, Hit::UpdateLater, false, dpi, whole);
+            }
+        }
+        UpdatePhase::Idle => {}
+    }
 }
 
 fn paint_settings(app: &mut App, g: &G, c: Rect, dpi: u32) {

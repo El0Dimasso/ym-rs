@@ -15,6 +15,8 @@ pub enum Source {
     Feed,
     /// Personal sub-genre mix («Мои миксы»): a finite queue of its tracks.
     Mix(String),
+    /// Сохранённое «Радио по треку» (id = seed.id).
+    Radio(String),
     /// Spotify profile liked / recommendation tracks resolved to Yandex ids.
     Spotify,
     SpotifyPlaylist,

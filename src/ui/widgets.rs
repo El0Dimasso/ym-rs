@@ -717,6 +717,8 @@ pub enum Hit {
     SidebarWave,
     SidebarLiked,
     SidebarPlaylist(usize),
+    SidebarMix(usize),
+    SidebarRadio(usize),
     SidebarSpPlaylist(usize),
     ProfileSwitch(usize),
     SidebarSettings,
@@ -850,6 +852,8 @@ pub enum Hit {
     MixPlay(usize),
     MixArrow(i32),
     MixesRefresh,
+    /// Строка сохранённого «Радио по треку» в секции «МОИ РАДИО» на странице волны.
+    RadioRow(usize),
     // Spotify profile: sign-in, import and matched-library screens.
     SpClientField,
     SpLogin,
@@ -992,6 +996,8 @@ pub fn is_sidebar_hit(h: &Hit) -> bool {
             | Hit::SidebarWave
             | Hit::SidebarLiked
             | Hit::SidebarPlaylist(_)
+            | Hit::SidebarMix(_)
+            | Hit::SidebarRadio(_)
             | Hit::SidebarSpPlaylist(_)
             | Hit::ProfileSwitch(_)
             | Hit::SidebarSettings

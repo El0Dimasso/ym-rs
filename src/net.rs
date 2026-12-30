@@ -79,6 +79,11 @@ pub enum NetCmd {
     VibeSessionTracks { radio_session_id: String, queue: Vec<String>, gen: u64 },
     /// Builds personal sub-genre mixes («Мои миксы») on a worker thread.
     BuildMixes { gen: u64 },
+    /// Собрать новое радио по треку-семени (id трека). `auto = true` — фоновое
+    /// автообновление сохранённого радио, `false` — ручное создание/пересборка.
+    RadioBuild { seed: String, gen: u64, auto: bool },
+    /// Фоновое обновление недельных рекомендаций «Собираем для вас».
+    WeeklyRefresh { gen: u64 },
 }
 
 pub enum NetEvent {
@@ -101,6 +106,8 @@ pub enum NetEvent {
     AiWavePlan { gen: u64, result: Result<crate::wave_plan::WavePlan, String> },
     VibeSession { gen: u64, result: Result<api::SessionBatch, String> },
     MixesReady { gen: u64, result: Result<crate::mixes::MixesFile, String> },
+    RadioBuilt { gen: u64, auto: bool, result: Result<Vec<api::Track>, String> },
+    WeeklyRecs { gen: u64, result: Result<crate::weekly::WeeklyFile, String> },
 }
 
 fn offline() -> bool {
@@ -162,6 +169,8 @@ fn offline_event(cmd: &NetCmd) -> NetEvent {
         NetCmd::VibeSessionNew { gen, .. } => NetEvent::VibeSession { gen: *gen, result: offline_res() },
         NetCmd::VibeSessionTracks { gen, .. } => NetEvent::VibeSession { gen: *gen, result: offline_res() },
         NetCmd::BuildMixes { gen } => NetEvent::MixesReady { gen: *gen, result: offline_res() },
+        NetCmd::RadioBuild { gen, auto, .. } => NetEvent::RadioBuilt { gen: *gen, auto: *auto, result: offline_res() },
+        NetCmd::WeeklyRefresh { gen } => NetEvent::WeeklyRecs { gen: *gen, result: offline_res() },
     }
 }
 
@@ -243,7 +252,48 @@ pub fn execute(token: &str, cmd: &NetCmd) -> Vec<NetEvent> {
             gen: *gen,
             result: crate::mixes::build(token),
         }],
+        NetCmd::RadioBuild { seed, gen, auto } => vec![NetEvent::RadioBuilt {
+            gen: *gen,
+            auto: *auto,
+            result: build_radio(token, seed),
+        }],
+        NetCmd::WeeklyRefresh { gen } => vec![NetEvent::WeeklyRecs {
+            gen: *gen,
+            result: crate::weekly::refresh(token),
+        }],
     }
+}
+
+/// Собирает треки нового радио: rotor-сессия с семенем `track:{seed}`, затем
+/// до 4 дозапросов с уже выданными id в `queue`, пока не наберётся
+/// `RADIO_BUILD_TRACKS` треков.
+fn build_radio(token: &str, seed: &str) -> Result<Vec<crate::api::Track>, String> {
+    use std::collections::HashSet;
+    let n = crate::radios::RADIO_BUILD_TRACKS;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<crate::api::Track> = Vec::new();
+    let mut batch = crate::api::rotor_session_new(token, &[format!("track:{seed}")])?;
+    let mut sid = batch.radio_session_id.clone();
+    for step in 0..5 {
+        for t in batch.tracks {
+            if !t.id.is_empty() && seen.insert(t.id.clone()) {
+                out.push(t);
+            }
+        }
+        if out.len() >= n || sid.is_empty() || step == 4 {
+            break;
+        }
+        let queue: Vec<String> = out.iter().map(|t| t.id.clone()).collect();
+        batch = crate::api::rotor_session_tracks(token, &sid, &queue)?;
+        if !batch.radio_session_id.is_empty() {
+            sid = batch.radio_session_id.clone();
+        }
+    }
+    if out.is_empty() {
+        return Err("Похожие треки не нашлись".to_string());
+    }
+    out.truncate(n);
+    Ok(out)
 }
 
 /// Starts a 2-worker pool; every produced event is passed to `sink` from a worker thread.

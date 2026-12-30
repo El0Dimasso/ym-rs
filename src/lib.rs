@@ -15,12 +15,15 @@ pub mod mixes;
 pub mod net;
 pub mod oauth;
 pub mod player;
+pub mod radios;
 pub mod rewards;
 pub mod sha256;
 pub mod spotify;
 pub mod store;
 pub mod ui;
+pub mod updater;
 pub mod wave_plan;
+pub mod weekly;
 pub mod winhttp;
 pub mod workers;
 

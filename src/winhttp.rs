@@ -396,3 +396,75 @@ pub fn download(
     }
     Err(format!("не удалось скачать трек: {last_err}"))
 }
+
+/// Download a URL into `path` with progress callbacks `(done, total)`.
+/// Used by the self-updater: writes `path.part`, checks the full Content-Length
+/// and retries a few times from scratch on errors. No Range/resume here.
+pub fn download_with_progress(
+    url: &str,
+    headers: &[(&str, &str)],
+    path: &str,
+    timeout_ms: i32,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<u64, String> {
+    let part = format!("{path}.part");
+    let mut last_err = String::from("нет попыток");
+    for attempt in 1..=3 {
+        let _ = std::fs::remove_file(&part);
+        let (h, status) = match open_request(url, headers, timeout_ms) {
+            Ok(x) => x,
+            Err(e) => {
+                last_err = e;
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                continue;
+            }
+        };
+        if status != 200 {
+            return Err(format!("HTTP {status} при загрузке обновления"));
+        }
+        let expected = content_length(h.req);
+        let mut f = match std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&part)
+        {
+            Ok(f) => f,
+            Err(e) => return Err(format!("файл {part}: {e}")),
+        };
+        progress(0, expected);
+        let mut done: u64 = 0;
+        let got = read_chunks(h.req, |chunk| {
+            f.write_all(chunk).map_err(|e| e.to_string())?;
+            done += chunk.len() as u64;
+            progress(done, expected);
+            Ok(())
+        });
+        let _ = f.flush();
+        drop(f);
+        drop(h);
+        let now = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+        match got {
+            Ok(_) => match expected {
+                Some(exp) if now == exp => {
+                    std::fs::rename(&part, path)
+                        .map_err(|e| format!("переименовать {path}: {e}"))?;
+                    return Ok(now);
+                }
+                Some(exp) => last_err = format!("недокачано: {now} из {exp}"),
+                None if now > 0 => {
+                    std::fs::rename(&part, path)
+                        .map_err(|e| format!("переименовать {path}: {e}"))?;
+                    return Ok(now);
+                }
+                None => last_err = "пустой ответ".to_string(),
+            },
+            Err(e) => last_err = e,
+        }
+        if attempt < 3 {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+        }
+    }
+    let _ = std::fs::remove_file(&part);
+    Err(format!("не удалось скачать обновление: {last_err}"))
+}

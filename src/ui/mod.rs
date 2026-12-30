@@ -98,6 +98,8 @@ pub enum View {
     Playlist { owner_uid: String, kind: u64 },
     /// Personal sub-genre mix («Мои миксы»); carries `mixes::Mix::id`.
     Mix(String),
+    /// Страница сохранённого «Радио по треку».
+    Radio(String),
     Album(String),
     Artist(String),
     /// Spotify playlist opened via matched Yandex tracks (state in App::sp_view_*).
@@ -200,6 +202,10 @@ pub enum UiEvent {
     LoginCode { gen: u64, result: Result<crate::oauth::DeviceCode, String> },
     /// Sign-in: final outcome of the device flow.
     LoginDone { gen: u64, result: Result<login::LoginSuccess, String> },
+    /// Self-updater: check result / download progress / download done.
+    Update(crate::updater::UpdateEvent),
+    /// Ответ API с жанрами исполнителя (для «Карбона»): artist_id, genres (None — запрос не удался).
+    RewardGenres { artist_id: String, genres: Option<Vec<String>> },
 }
 
 static HWND_MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -359,6 +365,14 @@ pub fn spec_to_view(spec: &str) -> Option<View> {
                 Some(View::Mix(id.to_string()))
             }
         }
+        s if s.starts_with("radio:") => {
+            let id = &s["radio:".len()..];
+            if id.is_empty() {
+                None
+            } else {
+                Some(View::Radio(id.to_string()))
+            }
+        }
         _ => None,
     }
 }
@@ -457,6 +471,7 @@ pub fn view_title(v: &View) -> String {
         View::Wave => "Моя волна".to_string(),
         View::Playlist { .. } => "Плейлист".to_string(),
         View::Mix(_) => "Микс".to_string(),
+        View::Radio(_) => "Радио".to_string(),
         View::Album(_) => "Альбом".to_string(),
         View::Artist(_) => "Исполнитель".to_string(),
         View::SpPlaylist => "Плейлист Spotify".to_string(),
@@ -480,6 +495,7 @@ fn view_spec(v: &View) -> &'static str {
         View::Wave => "wave",
         View::Playlist { .. } => "playlist",
         View::Mix(_) => "mix",
+        View::Radio(_) => "radio",
         View::Album(_) => "album",
         View::Artist(_) => "artist",
         View::SpPlaylist => "sp_playlist",
@@ -995,6 +1011,25 @@ pub struct App {
     pub mixes_building: bool,
     pub mixes_gen: u64,
     pub mixes_scroll: usize,
+    /// Сохранённые «Радио по треку» (radios.json).
+    pub saved_radios: Vec<crate::radios::Radio>,
+    /// Трек, для которого сейчас собирается новое радио (ждём N::RadioBuilt).
+    pub radio_building: Option<api::Track>,
+    /// id радио, которое сейчас реально играет (для дописывания треков).
+    pub saved_radio: Option<String>,
+    pub radio_gen: u64,
+    /// Поколение фоновых авто-обновлений радио (отдельно от ручного radio_gen).
+    pub radio_auto_gen: u64,
+    /// Радио (seed.id), которое сейчас пересобирается в фоне.
+    pub radio_auto_inflight: Option<String>,
+    /// Когда в последний раз проверяли необходимость авто-обновления (wall ms).
+    pub radio_auto_last_check_ms: u64,
+    /// До какого времени (wall ms) не повторять авто-обновление после ошибки сети.
+    pub radio_auto_retry_at_ms: u64,
+    /// Недельный кэш рекомендаций «Собираем для вас».
+    pub weekly: Option<crate::weekly::WeeklyFile>,
+    pub weekly_loading: bool,
+    pub weekly_gen: u64,
     /// Infinite radio continuation of a finished playlist, seeded by it.
     pub radio: Option<RadioContinuation>,
     /// Active needle drag: (cursor angle around the pivot at press, progress at press).
@@ -1021,10 +1056,6 @@ pub struct App {
     pub vinyl_arm_ui: bool,
     /// Когда стрелки были показаны (для плавного появления за anim::HOVER_MS).
     pub vinyl_arm_ui_since: Option<Instant>,
-    /// Главное окно скрыто (свёрнуто или в трее) — не рисовать и не анимировать его.
-    pub background: bool,
-    /// Анимационный таймер и анализатор спектра уже усыплены (окно скрыто и мини закрыт).
-    background_paused: bool,
     /// Открыт ли каталог тонармов в оверлее вертушки.
     pub tonearm_catalog_open: bool,
     /// Плавность каталога 0..1 (открытие/закрытие).
@@ -1037,6 +1068,10 @@ pub struct App {
     pub rewards_path: PathBuf,
     /// artist_id, для которых уже идёт фоновая загрузка жанров.
     pub reward_genres_inflight: HashSet<String>,
+    /// Главное окно скрыто (свёрнуто или в трее) — не рисовать и не анимировать его.
+    pub background: bool,
+    /// Анимационный таймер и анализатор спектра уже усыплены (окно скрыто и мини закрыт).
+    background_paused: bool,
     pub mini_open: bool,
     /// The mini window needs a repaint this animation tick (set by `anim_tick`).
     pub mini_dirty: bool,
@@ -1079,6 +1114,14 @@ pub struct App {
     // Progressive playback: first partial stream file, later swapped to the full track.
     pub stream_partial: bool,
     pub stream_path: Option<String>,
+    /// Self-updater UI state (overlay, background check).
+    pub update: crate::updater::UpdateUi,
+    /// Automatic update checks are allowed (off with `--no-update-check` / `YM_RS_NO_UPDATE`).
+    pub update_check_allowed: bool,
+    /// App start time (ms epoch): the first automatic check waits a few seconds.
+    pub update_started_ms: u64,
+    /// No automatic retry before this moment (ms epoch) after a failed check.
+    pub update_auto_backoff_until: u64,
 }
 
 /// Rotor continuation for any finite queue (playlist, album, artist, liked,
@@ -1368,6 +1411,17 @@ impl App {
                 _ => Vec::new(),
             },
             View::Mix(id) => mix_rows(&self.mixes, id),
+            View::Radio(id) => {
+                if self.saved_radio.as_deref() == Some(id.as_str()) {
+                    if let Some(q) = self.queue.as_ref() {
+                        q.items.clone()
+                    } else {
+                        self.find_saved_radio(id).map(|r| r.tracks).unwrap_or_default()
+                    }
+                } else {
+                    self.find_saved_radio(id).map(|r| r.tracks).unwrap_or_default()
+                }
+            }
             View::Wave => match (&self.queue, &self.queue_ctx) {
                 (Some(q), Some(ctx)) if *ctx == View::Wave => q.items.clone(),
                 _ => Vec::new(),
@@ -1668,6 +1722,20 @@ impl App {
                     self.open_playlist(uid, kind);
                 }
             }
+            H::SidebarMix(idx) => {
+                if let Some(id) = self.settings.pinned_mixes.get(idx).cloned() {
+                    if self.mixes.iter().any(|m| m.id == id) {
+                        self.open_mix(id);
+                    }
+                }
+            }
+            H::SidebarRadio(idx) => {
+                if let Some(id) = self.settings.pinned_radios.get(idx).cloned() {
+                    if self.saved_radios.iter().any(|r| r.seed.id == id) {
+                        self.open_radio(&id, false);
+                    }
+                }
+            }
             H::SidebarSpPlaylist(idx) => {
                 if let Some(id) = self.settings.pinned_spotify.get(idx).cloned() {
                     if let Some(pi) = self.sp.playlists.iter().position(|p| p.id == id) {
@@ -1744,6 +1812,13 @@ impl App {
             H::VinylArmZone => {}
             H::VinylArmPrev => self.cycle_tonearm_skin(-1),
             H::VinylArmNext => self.cycle_tonearm_skin(1),
+            H::VinylSkinsZone => {}
+            H::VinylSkinsBtn => self.open_tonearm_catalog(),
+            H::CatalogBackdrop => self.close_tonearm_catalog(),
+            H::CatalogPanel => {}
+            H::CatalogClose => self.close_tonearm_catalog(),
+            H::CatalogCard(i) => self.pick_tonearm_skin(i as usize),
+            H::TonearmCard(i) => self.pick_tonearm_skin(i as usize),
             H::MiniToggle => self.toggle_mini(),
             H::MiniSizeSlider => self.set_mini_size_from_x(x),
             H::VizStyle { place, style } => self.set_viz_style(place as usize, style as usize),
@@ -1756,13 +1831,6 @@ impl App {
                 }
             }
             H::SoundToggle(id) => self.toggle_sound(id),
-            H::VinylSkinsZone => {}
-            H::VinylSkinsBtn => self.open_tonearm_catalog(),
-            H::CatalogBackdrop => self.close_tonearm_catalog(),
-            H::CatalogPanel => {}
-            H::CatalogClose => self.close_tonearm_catalog(),
-            H::CatalogCard(i) => self.pick_tonearm_skin(i as usize),
-            H::TonearmCard(i) => self.pick_tonearm_skin(i as usize),
             H::SoundSlider(_) => {}
             H::SoundChoice(group, idx) => self.apply_sound_choice(group, idx),
             H::SoundPreset(i) => self.apply_sound_preset(i),
@@ -1866,6 +1934,11 @@ impl App {
             }
             H::MixArrow(dir) => self.scroll_mixes(dir),
             H::MixesRefresh => self.maybe_refresh_mixes(true),
+            H::RadioRow(idx) => {
+                if let Some(id) = self.saved_radios.get(idx).map(|r| r.seed.id.clone()) {
+                    self.open_radio(&id, false);
+                }
+            }
             H::Card { shelf, item } | H::CardPlay { shelf, item } => self.activate_shelf_card(shelf, item),
             H::ShelfArrow { shelf, dir } => self.shift_shelf(shelf, dir),
             H::SearchTab(i) => self.search_tab = i.min(4),
@@ -1912,6 +1985,15 @@ impl App {
             H::SettingsYearReview => self.open_year_review(),
             H::YearShare => self.make_postcard(),
             H::SettingsLogin => self.open_login(),
+            H::UpdateCheck => self.update_check_manual(),
+            H::SettingsUpdateToggle => self.update_toggle_auto(),
+            H::UpdateInstall => self.update_start_download(),
+            H::UpdateLater => self.update_later(),
+            H::UpdateSkip => self.update_skip(),
+            H::UpdateOpenPage => self.update_open_page(),
+            H::UpdateRetry => self.update_start_download(),
+            H::UpdateRestart => self.update_restart_now(),
+            H::UpdateNextLaunch => self.update_restart_next(),
             H::LoginAction => self.login_action(),
             H::LoginCancel => self.login_cancel(),
             H::LoginOpenUrl => self.login_open_url(),
@@ -1959,6 +2041,10 @@ impl App {
         self.vinyl_open = true;
         self.vinyl_arm_ui = false;
         self.vinyl_arm_ui_since = None;
+        self.tonearm_catalog_open = false;
+        self.tonearm_catalog_t = 0.0;
+        self.vinyl_skins_ui = false;
+        self.vinyl_skins_ui_since = None;
         self.blur_text_field();
     }
 
@@ -1967,6 +2053,10 @@ impl App {
         self.vinyl_drag = None;
         self.vinyl_arm_ui = false;
         self.vinyl_arm_ui_since = None;
+        self.tonearm_catalog_open = false;
+        self.tonearm_catalog_t = 0.0;
+        self.vinyl_skins_ui = false;
+        self.vinyl_skins_ui_since = None;
     }
 
     pub fn open_tonearm_catalog(&mut self) {
@@ -2152,10 +2242,6 @@ impl App {
         self.rewards_save();
     }
 
-        self.tonearm_catalog_open = false;
-        self.tonearm_catalog_t = 0.0;
-        self.vinyl_skins_ui = false;
-        self.vinyl_skins_ui_since = None;
     /// Shows the compact always-on-top mini player. `auto` marks windows shown
     /// automatically while the main window is minimized/hidden, so restoring
     /// the main window hides them again.
@@ -2164,10 +2250,6 @@ impl App {
         self.mini_open = true;
         self.mini_preview = false;
         self.mini_was_open = false;
-        self.tonearm_catalog_open = false;
-        self.tonearm_catalog_t = 0.0;
-        self.vinyl_skins_ui = false;
-        self.vinyl_skins_ui_since = None;
         unsafe {
             if self.mini_hwnd.is_null() {
                 self.mini_hwnd = create_mini_window(self.dpi, self.settings.mini_size);
@@ -2298,6 +2380,10 @@ impl App {
             if let Err(e) = store::save_settings(&self.settings) {
                 append_log(&self.log_path, &format!("save settings failed: {e}"));
             }
+            if crate::rewards::note_viz_style(&mut self.rewards, place, def.id) {
+                self.rewards_evaluate();
+                self.rewards_save();
+            }
         }
     }
 
@@ -2319,10 +2405,6 @@ impl App {
         let level = widgets::viz_strength_from_track_x(tr, x);
         self.set_viz_strength(place, level);
     }
-            if crate::rewards::note_viz_style(&mut self.rewards, place, def.id) {
-                self.rewards_evaluate();
-                self.rewards_save();
-            }
 
     /// Устанавливает задержку визуализатора (мс), зажимая в допустимый диапазон.
     pub fn set_viz_delay(&mut self, ms: u16) {
@@ -2579,6 +2661,8 @@ impl App {
             self.home_feed_loading = true;
             self.tx_net.submit(net::NetCmd::Feed);
         }
+        self.maybe_refresh_weekly(false);
+        self.maybe_auto_refresh_radios(crate::radios::wall_now_ms());
     }
 
     fn ensure_collection(&mut self) {
@@ -2823,6 +2907,10 @@ impl App {
         if tracks.is_empty() || start >= tracks.len() {
             return;
         }
+        self.saved_radio = match &source {
+            Source::Radio(id) => Some(id.clone()),
+            _ => None,
+        };
         let mut st = self.rng_state;
         self.radio = None;
         let q = Queue::play_context(tracks, start, source, shuffle, &mut |n| rand_below(&mut st, n));
@@ -3226,6 +3314,12 @@ impl App {
                 .find(|m| m.id == *id)
                 .map(|m| format!("Микс «{}»", m.title))
                 .unwrap_or_else(|| "Микс".to_string()),
+            Source::Radio(id) => self
+                .saved_radios
+                .iter()
+                .find(|r| r.seed.id == *id)
+                .map(|r| crate::radios::list_title(r))
+                .unwrap_or_else(|| "Радио".to_string()),
             Source::Spotify => "Мне нравится (Spotify)".to_string(),
             Source::SpotifyPlaylist => {
                 let t = self.sp_view_title.trim();
@@ -3332,10 +3426,484 @@ impl App {
         self.settings_flush();
     }
 
+    pub fn is_mix_pinned(&self, id: &str) -> bool {
+        self.settings.pinned_mixes.iter().any(|x| x == id)
+    }
+
+    /// Закрепить/открепить микс; сохраняет настройки.
+    pub fn toggle_pin_mix(&mut self, id: &str) {
+        store::toggle_pinned_mix(&mut self.settings.pinned_mixes, id);
+        self.settings_dirty = Some(Instant::now());
+        self.settings_flush();
+    }
+
+    pub fn is_radio_pinned(&self, seed_id: &str) -> bool {
+        self.settings.pinned_radios.iter().any(|x| x == seed_id)
+    }
+
+    pub fn toggle_pin_radio(&mut self, seed_id: &str) {
+        store::toggle_pinned_radio(&mut self.settings.pinned_radios, seed_id);
+        self.settings_dirty = Some(Instant::now());
+        self.settings_flush();
+    }
+
+    pub fn find_saved_radio(&self, seed_id: &str) -> Option<crate::radios::Radio> {
+        self.saved_radios.iter().find(|r| r.seed.id == seed_id).cloned()
+    }
+
+    fn persist_radios(&mut self) {
+        let file = crate::radios::RadiosFile {
+            v: crate::radios::RADIOS_V,
+            radios: self.saved_radios.clone(),
+        };
+        if let Err(e) = crate::radios::save(&file) {
+            append_log(&self.log_path, &format!("radios save: {e}"));
+        }
+    }
+
+    /// Открывает страницу сохранённого радио; при `play` запускает воспроизведение.
+    pub fn open_radio(&mut self, seed_id: &str, play: bool) {
+        let Some(radio) = self.find_saved_radio(seed_id) else {
+            self.status_text = "Радио не найдено".to_string();
+            return;
+        };
+        let v = View::Radio(seed_id.to_string());
+        if !play && *self.nav.current() == v {
+            return;
+        }
+        self.nav.open(v.clone());
+        self.view = v.clone();
+        self.rows = radio.tracks.clone();
+        self.rows_source = Some(v);
+        self.rows_gen = self.rows_gen.wrapping_add(1);
+        self.loading = false;
+        self.persist_snapshot();
+        if play {
+            self.play_radio(seed_id);
+        }
+    }
+
+    /// Запускает сохранённое радио с начала (семя — первый трек).
+    pub fn play_radio(&mut self, seed_id: &str) {
+        let Some(radio) = self.find_saved_radio(seed_id) else {
+            return;
+        };
+        if radio.tracks.is_empty() {
+            return;
+        }
+        let v = View::Radio(seed_id.to_string());
+        self.play_list(radio.tracks, 0, false, Source::Radio(seed_id.to_string()), v);
+    }
+
+    /// Сохраняет собранное радио (или обновляет существующее) и возвращает его id.
+    fn save_radio(&mut self, seed: api::Track, tracks: Vec<api::Track>, now_ms: u64) -> String {
+        let id = seed.id.clone();
+        let radio = crate::radios::Radio { seed, tracks, updated_ms: now_ms };
+        if let Some(existing) = self.saved_radios.iter_mut().find(|r| r.seed.id == id) {
+            *existing = radio;
+        } else {
+            self.saved_radios.push(radio);
+            if self.saved_radios.len() > crate::radios::RADIOS_MAX {
+                let overflow = self.saved_radios.len() - crate::radios::RADIOS_MAX;
+                self.saved_radios.drain(0..overflow);
+            }
+        }
+        let ids: Vec<String> = self.saved_radios.iter().map(|r| r.seed.id.clone()).collect();
+        let before = self.settings.pinned_radios.len();
+        self.settings.pinned_radios.retain(|id| ids.iter().any(|x| x == id));
+        if self.settings.pinned_radios.len() != before {
+            self.settings_dirty = Some(Instant::now());
+            self.settings_flush();
+        }
+        self.persist_radios();
+        id
+    }
+
+    /// Дописывает свежие треки радио-континуации в сохранённое радио.
+    fn extend_saved_radio(&mut self, seed_id: &str, fresh: &[api::Track]) {
+        if fresh.is_empty() {
+            return;
+        }
+        let now = crate::radios::wall_now_ms();
+        let Some(radio) = self.saved_radios.iter_mut().find(|r| r.seed.id == seed_id) else {
+            return;
+        };
+        crate::radios::extend(radio, fresh, now);
+        self.persist_radios();
+    }
+
+    /// Создаёт (или открывает существующее) «Радио по треку» и запускает его.
+    pub fn start_radio(&mut self, seed: api::Track) {
+        let id = seed.id.clone();
+        if id.is_empty() {
+            return;
+        }
+        if let Some(radio) = self.find_saved_radio(&id) {
+            if !radio.tracks.is_empty() {
+                self.open_radio(&id, true);
+                return;
+            }
+        }
+        self.radio_building = Some(seed);
+        self.status_text = "Собираем радио по треку…".to_string();
+        self.radio_gen = self.radio_gen.wrapping_add(1);
+        let gen = self.radio_gen;
+        self.tx_net.submit(net::NetCmd::RadioBuild { seed: id, gen, auto: false });
+    }
+
+    /// Принудительно пересобирает сохранённое радио, не открывая его.
+    pub fn rebuild_radio(&mut self, seed: api::Track) {
+        if seed.id.is_empty() {
+            return;
+        }
+        self.radio_building = Some(seed.clone());
+        self.status_text = "Пересобираем радио…".to_string();
+        self.radio_gen = self.radio_gen.wrapping_add(1);
+        let gen = self.radio_gen;
+        self.tx_net.submit(net::NetCmd::RadioBuild { seed: seed.id, gen, auto: false });
+    }
+
+    /// Проверяет, пора ли фоново пересобрать какое-нибудь радио, и запускает
+    /// сборку самого старого устаревшего (не чаще одной проверки в минуту,
+    /// один запрос за раз).
+    pub fn maybe_auto_refresh_radios(&mut self, now_ms: u64) {
+        if self.radio_auto_inflight.is_some() || self.offline || self.login.is_some() || crate::is_spotify_profile() {
+            return;
+        }
+        if now_ms.saturating_sub(self.radio_auto_last_check_ms) < 60_000 {
+            return;
+        }
+        self.radio_auto_last_check_ms = now_ms;
+        if now_ms < self.radio_auto_retry_at_ms {
+            return;
+        }
+        let oldest = self
+            .saved_radios
+            .iter()
+            .filter(|r| crate::radios::needs_auto_refresh(r, now_ms))
+            .min_by_key(|r| r.updated_ms)
+            .map(|r| r.seed.id.clone());
+        let Some(id) = oldest else {
+            return;
+        };
+        self.radio_auto_inflight = Some(id.clone());
+        self.radio_auto_gen = self.radio_auto_gen.wrapping_add(1);
+        let gen = self.radio_auto_gen;
+        self.tx_net.submit(net::NetCmd::RadioBuild { seed: id, gen, auto: true });
+    }
+
+    /// Пришла свежая сборка радио из фона: тихо обновляем сохранённое радио.
+    fn on_radio_auto_built(&mut self, result: Result<Vec<api::Track>, String>) {
+        let Some(id) = self.radio_auto_inflight.take() else {
+            return;
+        };
+        let now = crate::radios::wall_now_ms();
+        match result {
+            Ok(tracks) => {
+                let Some(radio) = self.saved_radios.iter().find(|r| r.seed.id == id).cloned() else {
+                    self.radio_auto_last_check_ms = 0;
+                    self.maybe_auto_refresh_radios(now);
+                    return;
+                };
+                let mut refreshed = radio;
+                crate::radios::replace_tracks(&mut refreshed, tracks, now);
+                let fresh_all = refreshed.tracks.clone();
+                if let Some(slot) = self.saved_radios.iter_mut().find(|r| r.seed.id == id) {
+                    *slot = refreshed;
+                }
+                self.persist_radios();
+                if self.saved_radio.as_deref() == Some(id.as_str()) {
+                    if let Some(q) = self.queue.as_mut() {
+                        if matches!(&q.source, Source::Radio(rid) if rid == &id) {
+                            let fresh: Vec<api::Track> = fresh_all
+                                .iter()
+                                .filter(|t| !q.items.iter().any(|x| x.id == t.id))
+                                .cloned()
+                                .collect();
+                            if !fresh.is_empty() {
+                                q.append_radio(fresh);
+                            }
+                        }
+                    }
+                }
+                let viewing = matches!(&self.view, View::Radio(vid) if vid == &id);
+                if viewing {
+                    self.refresh_rows();
+                }
+                append_log(&self.log_path, &format!("radio auto refresh: {id} ({} tracks)", fresh_all.len()));
+                self.radio_auto_last_check_ms = 0;
+                self.maybe_auto_refresh_radios(now);
+            }
+            Err(e) => {
+                self.radio_auto_retry_at_ms = now.saturating_add(10 * 60 * 1000);
+                append_log(&self.log_path, &format!("radio auto refresh {id}: {e}"));
+            }
+        }
+    }
+
+    /// Запускает фоновое обновление недельных рекомендаций, если кэш устарел
+    /// (или force). Тихо: ошибки только в лог.
+    fn maybe_refresh_weekly(&mut self, force: bool) {
+        if self.offline || crate::is_spotify_profile() || self.token.trim().is_empty() || self.weekly_loading {
+            return;
+        }
+        let now = crate::mixes::wall_now_ms();
+        if !force && !crate::weekly::needs_refresh(self.weekly.as_ref(), now) {
+            return;
+        }
+        self.weekly_gen = self.weekly_gen.wrapping_add(1);
+        self.weekly_loading = true;
+        let gen = self.weekly_gen;
+        self.tx_net.submit(net::NetCmd::WeeklyRefresh { gen });
+    }
+
+    /// Подменяет карточки полки «Собираем для вас» карточками из кэша.
+    fn apply_weekly_to_home(&mut self) {
+        let Some(file) = self.weekly.as_ref() else {
+            return;
+        };
+        if let Some(shelves) = self.home_landing.as_mut() {
+            crate::weekly::apply_to_shelves(shelves, file);
+        }
+        if let Some(shelves) = self.home_feed.as_mut() {
+            crate::weekly::apply_to_shelves(shelves, file);
+        }
+    }
+
     pub fn settings_flush(&mut self) {
         if self.settings_dirty.take().is_some() {
             let _ = store::save_settings(&self.settings);
         }
+    }
+
+    // -- Self-updater -------------------------------------------------------
+
+    /// Automatic check: at most once per CHECK_INTERVAL_MS (24 h), a few
+    /// seconds after start, only when enabled in settings. Silent when offline.
+    pub fn update_auto_tick(&mut self) {
+        use crate::updater::{CHECK_INTERVAL_MS, CHECK_RETRY_MS, UpdatePhase};
+        if !self.update_check_allowed || !self.settings.update_check_enabled {
+            return;
+        }
+        if self.update.checking || self.update.phase != UpdatePhase::Idle {
+            return;
+        }
+        let now = crate::updater::now_ms();
+        if now < self.update_started_ms.saturating_add(4000) {
+            return;
+        }
+        if now < self.update_auto_backoff_until {
+            return;
+        }
+        let last = self.settings.update_last_check_ms;
+        if last != 0 && now < last.saturating_add(CHECK_INTERVAL_MS) {
+            return;
+        }
+        let _ = CHECK_RETRY_MS;
+        self.start_update_check(false);
+    }
+
+    /// «Проверить обновления» в настройках: ручная проверка (даже если авто выключено).
+    pub fn update_check_manual(&mut self) {
+        if self.update.checking {
+            return;
+        }
+        self.update_check_allowed = true;
+        self.start_update_check(true);
+    }
+
+    fn start_update_check(&mut self, manual: bool) {
+        if self.update.checking {
+            return;
+        }
+        self.update.checking = true;
+        self.update.manual_check = manual;
+        self.update.status = Some("Проверяю обновления…".to_string());
+        self.update.error = None;
+        std::thread::spawn(move || {
+            let result = crate::updater::fetch_latest();
+            post_event(UiEvent::Update(crate::updater::UpdateEvent::CheckDone { manual, result }));
+        });
+    }
+
+    pub fn handle_update_event(&mut self, ev: crate::updater::UpdateEvent) {
+        use crate::updater::{UpdateEvent, UpdatePhase};
+        match ev {
+            UpdateEvent::CheckDone { manual, result } => {
+                self.update.checking = false;
+                self.update.manual_check = manual;
+                self.settings.update_last_check_ms = crate::updater::now_ms();
+                self.settings_dirty = Some(Instant::now());
+                match result {
+                    Ok(Some(info)) => {
+                        let skipped = self.settings.update_skipped_version.trim() == info.version;
+                        if skipped && !manual {
+                            self.update.status = Some(format!("Версия {} пропущена", info.version));
+                        } else {
+                            self.update.info = Some(info.clone());
+                            self.update.ready_path = None;
+                            self.update.ready_version = None;
+                            self.update.error = None;
+                            self.update.phase = UpdatePhase::Available;
+                            self.update.status = Some(format!("Доступна версия {}", info.version));
+                        }
+                    }
+                    Ok(None) => {
+                        self.update.error = None;
+                        self.update.status = Some("У вас последняя версия".to_string());
+                    }
+                    Err(e) => {
+                        self.update.error = Some(e.clone());
+                        self.update.status = Some(format!("Не удалось проверить обновления: {e}"));
+                        if !manual {
+                            self.update_auto_backoff_until =
+                                crate::updater::now_ms() + crate::updater::CHECK_RETRY_MS;
+                        }
+                    }
+                }
+            }
+            UpdateEvent::DownloadProgress { done, total } => {
+                if self.update.phase == UpdatePhase::Downloading {
+                    self.update.done = done;
+                    self.update.total = total;
+                }
+            }
+            UpdateEvent::DownloadDone { version, result } => {
+                match result {
+                    Ok(path) => {
+                        self.update.phase = UpdatePhase::Ready;
+                        self.update.ready_path = Some(path);
+                        self.update.ready_version = Some(version.clone());
+                        self.update.error = None;
+                        self.update.status = Some(format!("Версия {version} готова к установке"));
+                    }
+                    Err(e) => {
+                        self.update.phase = UpdatePhase::Error;
+                        self.update.error = Some(e.clone());
+                        self.update.status = Some(format!("Не удалось скачать обновление: {e}"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// «Обновить» / «Повторить»: скачиваем ассет в фоне с прогрессом.
+    pub fn update_start_download(&mut self) {
+        use crate::updater::{UpdateEvent, UpdatePhase};
+        if self.update.checking {
+            return;
+        }
+        if !matches!(self.update.phase, UpdatePhase::Available | UpdatePhase::Error) {
+            return;
+        }
+        let Some(info) = self.update.info.clone() else {
+            return;
+        };
+        self.update.phase = UpdatePhase::Downloading;
+        self.update.done = 0;
+        self.update.total = info.asset_size;
+        self.update.error = None;
+        self.update.status = Some(format!("Загрузка {}…", info.version));
+        std::thread::spawn(move || {
+            let mut last_post = std::time::Instant::now();
+            let total_hint = info.asset_size;
+            let mut progress = |done: u64, total: Option<u64>| {
+                let total = total.unwrap_or(total_hint);
+                let finished = total > 0 && done >= total;
+                if finished || last_post.elapsed().as_millis() >= 100 {
+                    last_post = std::time::Instant::now();
+                    post_event(UiEvent::Update(UpdateEvent::DownloadProgress { done, total }));
+                }
+            };
+            let res = crate::updater::download_update(&info, &mut progress);
+            match res {
+                Ok((path, _sha)) => post_event(UiEvent::Update(UpdateEvent::DownloadDone {
+                    version: info.version.clone(),
+                    result: Ok(path.to_string_lossy().to_string()),
+                })),
+                Err(e) => post_event(UiEvent::Update(UpdateEvent::DownloadDone {
+                    version: info.version.clone(),
+                    result: Err(e),
+                })),
+            }
+        });
+    }
+
+    /// «Позже» / «Скрыть» / Esc: закрыть оверлей (загрузка в фоне продолжится).
+    pub fn update_later(&mut self) {
+        use crate::updater::UpdatePhase;
+        if self.update.phase != UpdatePhase::Idle {
+            self.update.phase = UpdatePhase::Idle;
+        }
+    }
+
+    /// «Пропустить эту версию»: авто-проверка больше не предлагает её.
+    pub fn update_skip(&mut self) {
+        if let Some(info) = self.update.info.clone() {
+            self.settings.update_skipped_version = info.version.clone();
+            self.settings_dirty = Some(Instant::now());
+            self.settings_flush();
+            self.update.status = Some(format!("Версия {} пропущена", info.version));
+        }
+        self.update.phase = crate::updater::UpdatePhase::Idle;
+    }
+
+    pub fn update_toggle_auto(&mut self) {
+        self.settings.update_check_enabled = !self.settings.update_check_enabled;
+        if self.settings.update_check_enabled {
+            // Включили — разрешаем проверить на ближайшем тике, не дожидаясь суток.
+            self.settings.update_last_check_ms = 0;
+            self.update_auto_backoff_until = 0;
+            self.update.status = None;
+        }
+        self.settings_dirty = Some(Instant::now());
+        self.settings_flush();
+    }
+
+    /// «Открыть страницу релиза» в браузере по умолчанию.
+    pub fn update_open_page(&mut self) {
+        let url = self
+            .update
+            .info
+            .as_ref()
+            .map(|i| i.html_url.clone())
+            .unwrap_or_else(|| "https://github.com/El0Dimasso/ym-rs/releases/latest".to_string());
+        open_url_external(&url);
+    }
+
+    /// «Перезапустить сейчас»: подменяем exe на скачанный и запускаем новую версию.
+    pub fn update_restart_now(&mut self) {
+        use crate::updater::UpdatePhase;
+        let Some(path) = self.update.ready_path.clone().filter(|p| !p.is_empty()) else {
+            return;
+        };
+        self.settings_flush();
+        let exe = crate::updater::current_exe();
+        if let Err(e) = crate::updater::swap_executable(&exe, std::path::Path::new(&path)) {
+            self.update.phase = UpdatePhase::Error;
+            self.update.error = Some(e.clone());
+            self.update.status = Some(format!("Не удалось установить обновление: {e}"));
+            return;
+        }
+        crate::updater::clear_pending();
+        let _ = std::fs::remove_file(&path);
+        // Новая версия сама подождёт освобождения мьютекса (--after-update).
+        match std::process::Command::new(&exe).arg("--after-update").spawn() {
+            Ok(_) => {
+                std::process::exit(0);
+            }
+            Err(e) => {
+                self.update.phase = UpdatePhase::Error;
+                self.update.error = Some(format!("не удалось запустить новую версию: {e}"));
+                self.update.status = Some(format!("Не удалось перезапустить: {e}"));
+            }
+        }
+    }
+
+    /// «При следующем запуске»: pending.json уже сохранён, установка при старте.
+    pub fn update_restart_next(&mut self) {
+        self.update.phase = crate::updater::UpdatePhase::Idle;
+        self.update.status = Some("Обновление установится при следующем запуске".to_string());
     }
 
     /// Stored value of an AI settings field by control id.
@@ -3533,6 +4101,24 @@ impl App {
                 let p = self.settings.pinned_playlists.get(*idx)?;
                 self.find_playlist_meta(&p.uid, p.kind).map(MenuTarget::Playlist)
             }
+            widgets::Hit::MixCard(idx) | widgets::Hit::MixPlay(idx) => {
+                self.mixes.get(*idx).map(|m| MenuTarget::Mix(m.id.clone()))
+            }
+            widgets::Hit::SidebarMix(idx) => {
+                let id = self.settings.pinned_mixes.get(*idx).cloned();
+                let mixes = &self.mixes;
+                id.filter(|id| mixes.iter().any(|m| &m.id == id)).map(MenuTarget::Mix)
+            }
+            widgets::Hit::SidebarRadio(idx) => {
+                let id = self.settings.pinned_radios.get(*idx)?.clone();
+                let radios = &self.saved_radios;
+                if radios.iter().any(|r| r.seed.id == id) {
+                    Some(MenuTarget::Radio(id))
+                } else {
+                    None
+                }
+            }
+            widgets::Hit::RadioRow(idx) => self.saved_radios.get(*idx).map(|r| MenuTarget::Radio(r.seed.id.clone())),
             widgets::Hit::SpPlaylistCard(idx) => {
                 let id = self.sp.playlists.get(*idx)?.id.clone();
                 Some(MenuTarget::SpPlaylist(id))
@@ -3601,6 +4187,7 @@ impl App {
                     (6, "К альбому".to_string(), !track.album_id.is_empty()),
                     (7, "Скопировать ссылку".to_string(), !track.id.is_empty()),
                     (8, "Моя волна по треку".to_string(), !track.id.is_empty()),
+                    (10, "Радио по треку".to_string(), !track.id.is_empty()),
                 ]
             }
             MenuTarget::Card(card) => match card {
@@ -3629,6 +4216,7 @@ impl App {
                         (4, if liked { "Убрать из избранного" } else { "В избранное" }.to_string(), true),
                         (7, "Скопировать ссылку".to_string(), !t.id.is_empty()),
                         (8, "Моя волна по треку".to_string(), !t.id.is_empty()),
+                        (10, "Радио по треку".to_string(), !t.id.is_empty()),
                     ]
                 }
             },
@@ -3639,6 +4227,18 @@ impl App {
             MenuTarget::SpPlaylist(id) => {
                 let pin = if self.is_sp_pinned(id) { "Открепить от панели" } else { "Закрепить на панели" };
                 vec![(1, "Открыть".to_string(), true), (9, pin.to_string(), true), (7, "Скопировать ссылку".to_string(), true)]
+            }
+            MenuTarget::Mix(id) => {
+                let pin = if self.is_mix_pinned(id) { "Открепить от панели" } else { "Закрепить на панели" };
+                vec![(1, "Открыть".to_string(), true), (9, pin.to_string(), true)]
+            }
+            MenuTarget::Radio(id) => {
+                let pin = if self.is_radio_pinned(id) { "Открепить от панели" } else { "Закрепить на панели" };
+                let mut items = vec![(1, "Открыть".to_string(), true), (9, pin.to_string(), true)];
+                if let Some(r) = self.find_saved_radio(id) {
+                    items.push((11, format!("Пересобрать радио ({} тр.)", r.tracks.len()), true));
+                }
+                items
             }
         }
     }
@@ -3659,6 +4259,26 @@ impl App {
         None
     }
 
+    /// Цель контекстного меню для страницы открытого микса.
+    pub fn mix_page_menu_target(&self) -> Option<MenuTarget> {
+        if let View::Mix(id) = &self.view {
+            if self.mixes.iter().any(|m| &m.id == id) {
+                return Some(MenuTarget::Mix(id.clone()));
+            }
+        }
+        None
+    }
+
+    /// Цель контекстного меню для страницы открытого радио.
+    pub fn radio_page_menu_target(&self) -> Option<MenuTarget> {
+        if let View::Radio(id) = &self.view {
+            if self.saved_radios.iter().any(|r| &r.seed.id == id) {
+                return Some(MenuTarget::Radio(id.clone()));
+            }
+        }
+        None
+    }
+
     /// Executes a context-menu command for `target`.
     pub fn apply_menu_cmd(&mut self, cmd: u32, target: MenuTarget) {
         match target {
@@ -3674,6 +4294,7 @@ impl App {
                 6 if !track.album_id.is_empty() => self.open_album(track.album_id.clone()),
                 7 => self.copy_link(&track_url(&track.id)),
                 8 => self.start_track_wave(&track.id, &track.title, &track.artist, &track.artist_id, true),
+                10 => self.start_radio(track.clone()),
                 _ => {}
             },
             MenuTarget::Card(card) => match cmd {
@@ -3711,6 +4332,11 @@ impl App {
                         self.toggle_pin_playlist(&p.uid.clone(), p.kind);
                     }
                 }
+                10 => {
+                    if let api::Card::Track(t) = &card {
+                        self.start_radio(t.clone());
+                    }
+                }
                 _ => {}
             },
             MenuTarget::Playlist(p) => match cmd {
@@ -3726,6 +4352,21 @@ impl App {
                 }
                 9 => self.toggle_pin_sp_id(&id),
                 7 => self.copy_link(&format!("https://open.spotify.com/playlist/{id}")),
+                _ => {}
+            },
+            MenuTarget::Mix(id) => match cmd {
+                1 => self.open_mix(id),
+                9 => self.toggle_pin_mix(&id),
+                _ => {}
+            },
+            MenuTarget::Radio(id) => match cmd {
+                1 => self.open_radio(&id, false),
+                9 => self.toggle_pin_radio(&id),
+                11 => {
+                    if let Some(seed) = self.find_saved_radio(&id).map(|r| r.seed) {
+                        self.rebuild_radio(seed);
+                    }
+                }
                 _ => {}
             },
         }
@@ -3808,6 +4449,9 @@ impl App {
                         self.listen.accrue(&st, &track, dt);
                         self.listen_session_ms = self.listen_session_ms.saturating_add(dt);
                         self.listen_dirty = true;
+                        if self.listen_session_ms >= crate::rewards::MIN_TRACK_LISTEN_MS {
+                            self.rewards_note_play(&track, &st, dt);
+                        }
                     }
                 }
             }
@@ -3815,6 +4459,8 @@ impl App {
         } else {
             self.listen_last_tick = None;
         }
+        self.rewards_evaluate();
+        self.maybe_auto_refresh_radios(crate::radios::wall_now_ms());
         if self.listen_dirty && self.listen_saved.elapsed().as_millis() >= 2_000 {
             self.listen_save();
         }
@@ -4059,9 +4705,6 @@ impl App {
                     || self.viz.active;
             }
             self.mini_dirty = mini_dirty;
-                        if self.listen_session_ms >= crate::rewards::MIN_TRACK_LISTEN_MS {
-                            self.rewards_note_play(&track, &st, dt);
-                        }
             return AnimDirty::None;
         }
         if self.login.is_some() {
@@ -4069,7 +4712,6 @@ impl App {
             let phase = self.login.as_ref().map(|l| l.phase.clone());
             self.anim_last = now;
             if matches!(phase, Some(login::LoginPhase::Requesting)) {
-        self.rewards_evaluate();
                 return AnimDirty::Full;
             }
             let hover_anim = match self.hover_since {
@@ -4169,6 +4811,23 @@ impl App {
             } else if self.vinyl_arm_ui {
                 full = true;
             }
+        }
+        // Плавное появление кнопки «Скины» у верхнего края вертушки.
+        if let Some(t) = self.vinyl_skins_ui_since {
+            if t.elapsed().as_secs_f32() * 1000.0 >= anim::HOVER_MS {
+                self.vinyl_skins_ui_since = None;
+            } else if self.vinyl_skins_ui {
+                full = true;
+            }
+        }
+        // Каталог тонармов: плавное открытие/закрытие поверх оверлея.
+        let cat_target = if self.tonearm_catalog_open { 1.0 } else { 0.0 };
+        if (self.tonearm_catalog_t - cat_target).abs() > 0.0005 {
+            self.tonearm_catalog_t = anim::smooth_to(self.tonearm_catalog_t, cat_target, dt, 70.0, 0.001);
+            if (self.tonearm_catalog_t - cat_target).abs() <= 0.001 {
+                self.tonearm_catalog_t = cat_target;
+            }
+            full = true;
         }
         // View-change slide.
         if let Some(t) = self.view_anim_started {
@@ -4415,29 +5074,13 @@ impl App {
             Source::Wave => "wave".to_string(),
             Source::Vibe(p) => format!("vibe:{p}"),
             Source::Mix(id) => format!("mix:{id}"),
+            Source::Radio(id) => format!("radio:{id}"),
             Source::Spotify => "spotify".to_string(),
             Source::SpotifyPlaylist => "spotify:playlist".to_string(),
         }
     }
 
     /// Proactive hook called when a new track starts: if this is the last
-        // Плавное появление кнопки «Скины» у верхнего края вертушки.
-        if let Some(t) = self.vinyl_skins_ui_since {
-            if t.elapsed().as_secs_f32() * 1000.0 >= anim::HOVER_MS {
-                self.vinyl_skins_ui_since = None;
-            } else if self.vinyl_skins_ui {
-                full = true;
-            }
-        }
-        // Каталог тонармов: плавное открытие/закрытие поверх оверлея.
-        let cat_target = if self.tonearm_catalog_open { 1.0 } else { 0.0 };
-        if (self.tonearm_catalog_t - cat_target).abs() > 0.0005 {
-            self.tonearm_catalog_t = anim::smooth_to(self.tonearm_catalog_t, cat_target, dt, 70.0, 0.001);
-            if (self.tonearm_catalog_t - cat_target).abs() <= 0.001 {
-                self.tonearm_catalog_t = cat_target;
-            }
-            full = true;
-        }
     /// track of a finite queue, ask rotor for the next batch right away so it
     /// arrives before the track ends.
     fn maybe_continue_radio(&mut self) {
@@ -4569,6 +5212,11 @@ impl App {
                     }
                 }
                 if !fresh.is_empty() {
+                    let fresh_for_save = fresh.clone();
+                    let radio_id: Option<String> = self.queue.as_ref().and_then(|q| match &q.source {
+                        Source::Radio(id) => Some(id.clone()),
+                        _ => None,
+                    });
                     if let Some(st) = self.radio.as_mut() {
                         st.tries = 0;
                         st.wake = false;
@@ -4582,6 +5230,9 @@ impl App {
                         if let Some(q) = self.queue.as_ref() {
                             self.rows = q.items.clone();
                         }
+                    }
+                    if let Some(rid) = radio_id {
+                        self.extend_saved_radio(&rid, &fresh_for_save);
                     }
                     if wake {
                         self.status_text.clear();
@@ -4645,6 +5296,7 @@ impl App {
             View::Wave => Source::Wave,
             View::Playlist { owner_uid, kind } => Source::Playlist { owner_uid: owner_uid.clone(), kind: *kind },
             View::Mix(id) => Source::Mix(id.clone()),
+            View::Radio(id) => Source::Radio(id.clone()),
             View::Search => Source::Search,
             View::Album(id) => Source::Album(id.clone()),
             View::Artist(id) => Source::Artist(id.clone()),
@@ -4667,6 +5319,10 @@ impl App {
             }
         } else {
             Self::source_for(&view)
+        };
+        self.saved_radio = match &source {
+            Source::Radio(id) => Some(id.clone()),
+            _ => None,
         };
         let mut st = self.rng_state;
         self.radio = None;
@@ -4882,6 +5538,8 @@ impl App {
                     }
                 }
             }
+            UiEvent::Update(ue) => self.handle_update_event(ue),
+            UiEvent::RewardGenres { artist_id, genres } => self.on_reward_genres(artist_id, genres),
         }
     }
 
@@ -4964,9 +5622,30 @@ impl App {
     }
 
     fn request_playlist(&mut self, owner_uid: &str, kind: u64) {
-        self.loading = true;
         self.rows_gen = self.rows_gen.wrapping_add(1);
         let gen = self.rows_gen;
+        let cached = self
+            .weekly
+            .as_ref()
+            .and_then(|f| crate::weekly::find_playlist(f, owner_uid, kind))
+            .cloned();
+        if let Some(wp) = cached {
+            self.loading = false;
+            let v = View::Playlist { owner_uid: owner_uid.to_string(), kind };
+            self.rows = wp.tracks.clone();
+            self.rows_source = Some(v);
+            self.playlist_meta = Some(api::Playlist {
+                uid: owner_uid.to_string(),
+                kind,
+                title: wp.title.clone(),
+                count: wp.tracks.len() as u64,
+                cover_uri: wp.cover_uri.clone(),
+                owner_login: "yandex".to_string(),
+            });
+            self.maybe_refresh_weekly(false);
+            return;
+        }
+        self.loading = true;
         self.tx_net.submit(net::NetCmd::LoadPlaylist { owner_uid: owner_uid.to_string(), kind, gen });
     }
 
@@ -5153,6 +5832,11 @@ impl App {
         self.stop_playback();
         self.play_gen = self.play_gen.wrapping_add(1);
         self.radio = None;
+        self.saved_radio = None;
+        self.radio_building = None;
+        self.radio_auto_inflight = None;
+        self.weekly_loading = false;
+        self.weekly_gen = self.weekly_gen.wrapping_add(1);
         self.queue = None;
         self.queue_ctx = None;
         self.playing_item = None;
@@ -5667,6 +6351,9 @@ impl App {
             self.close_vibe_panel();
         }
         self.vibe_input = prompt.clone();
+        self.rewards.vibe_runs = self.rewards.vibe_runs.saturating_add(1);
+        self.rewards_evaluate();
+        self.rewards_save();
         if self.settings.ai_wave.enabled && self.vibe_ai {
             self.vibe_planning = true;
             self.vibe_plan_gen = self.vibe_plan_gen.wrapping_add(1);
@@ -5920,9 +6607,6 @@ impl App {
         } else {
             vb.title.trim().to_string()
         };
-        self.rewards.vibe_runs = self.rewards.vibe_runs.saturating_add(1);
-        self.rewards_evaluate();
-        self.rewards_save();
         self.vibe_stations = sanitize_vibe_stations(&vb.stations);
         self.vibe_mood = vb.mood.as_deref().and_then(wave_plan::allowed_mood).map(str::to_string);
         self.vibe_session = None;
@@ -6229,6 +6913,77 @@ impl App {
                     }
                 }
             }
+            N::RadioBuilt { gen, auto, result } => {
+                if auto {
+                    if gen == self.radio_auto_gen {
+                        self.on_radio_auto_built(result);
+                    }
+                    return;
+                }
+                if gen != self.radio_gen {
+                    return;
+                }
+                let Some(seed) = self.radio_building.take() else {
+                    return;
+                };
+                match result {
+                    Ok(tracks) => {
+                        self.status_text.clear();
+                        let now = crate::radios::wall_now_ms();
+                        let mut tracks = tracks;
+                        if !tracks.iter().any(|t| t.id == seed.id) {
+                            tracks.insert(0, seed.clone());
+                        }
+                        let id = self.save_radio(seed, tracks, now);
+                        self.open_radio(&id, true);
+                    }
+                    Err(e) => {
+                        self.status_text = format!("Радио: {e}");
+                    }
+                }
+            }
+            N::WeeklyRecs { gen, result } => {
+                if gen != self.weekly_gen {
+                    return;
+                }
+                self.weekly_loading = false;
+                match result {
+                    Ok(file) => {
+                        if let Err(e) = crate::weekly::save(&file) {
+                            append_log(&self.log_path, &format!("weekly save: {e}"));
+                        }
+                        self.weekly = Some(file);
+                        self.apply_weekly_to_home();
+                        let cached = match &self.view {
+                            View::Playlist { owner_uid, kind } => self
+                                .weekly
+                                .as_ref()
+                                .and_then(|f| crate::weekly::find_playlist(f, owner_uid, *kind))
+                                .cloned()
+                                .map(|wp| (owner_uid.clone(), *kind, wp)),
+                            _ => None,
+                        };
+                        if let Some((uid, kind, wp)) = cached {
+                            self.rows = wp.tracks.clone();
+                            self.rows_source = Some(View::Playlist { owner_uid: uid.clone(), kind });
+                            if let Some(meta) = self.playlist_meta.as_mut() {
+                                if meta.uid == uid && meta.kind == kind {
+                                    meta.count = wp.tracks.len() as u64;
+                                    meta.title = wp.title.clone();
+                                    meta.cover_uri = wp.cover_uri.clone();
+                                }
+                            }
+                        }
+                        if self.view == View::Home {
+                            self.apply_weekly_to_home();
+                            self.refresh_rows();
+                        }
+                    }
+                    Err(e) => {
+                        append_log(&self.log_path, &format!("weekly: {e}"));
+                    }
+                }
+            }
             N::Playlists(res) => match res {
                 Ok(list) => {
                     self.playlists = list;
@@ -6351,10 +7106,12 @@ impl App {
                     Ok(shelves) => {
                         self.home_landing = Some(shelves);
                         self.home_error = None;
+                        self.apply_weekly_to_home();
                         if self.home_feed.is_none() && !self.home_feed_loading {
                             self.home_feed_loading = true;
                             self.tx_net.submit(net::NetCmd::Feed);
                         }
+                        self.maybe_refresh_weekly(false);
                     }
                     Err(e) => {
                         self.home_error = Some(e);
@@ -6366,6 +7123,7 @@ impl App {
                 match res {
                     Ok(shelves) => {
                         self.home_feed = Some(shelves);
+                        self.apply_weekly_to_home();
                     }
                     Err(e) => {
                         if self.home_error.is_none() {
@@ -7120,6 +7878,8 @@ pub enum MenuTarget {
     Card(api::Card),
     Playlist(api::Playlist),
     SpPlaylist(String),
+    Mix(String),
+    Radio(String),
 }
 
 pub fn playlist_url(owner_uid: &str, kind: u64) -> String {
@@ -7594,7 +8354,9 @@ unsafe fn show_context_menu(hwnd: HWND, cx: i32, cy: i32) {
                 .hit(cx, cy)
                 .cloned()
                 .and_then(|hit| app.menu_target_at(&hit))
-                .or_else(|| app.playlist_page_menu_target())?;
+                .or_else(|| app.playlist_page_menu_target())
+                .or_else(|| app.mix_page_menu_target())
+                .or_else(|| app.radio_page_menu_target())?;
             let items = app.context_menu_items(&target);
             Some((target, items))
         })
@@ -7815,6 +8577,23 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                             app.vinyl_arm_ui_since = None;
                             full = true;
                         }
+                        let in_skins_ui = app.vinyl_open
+                            && !app.tonearm_catalog_open
+                            && matches!(
+                                top_hit.as_ref(),
+                                Some(widgets::Hit::VinylSkinsZone | widgets::Hit::VinylSkinsBtn)
+                            );
+                        if in_skins_ui {
+                            if !app.vinyl_skins_ui {
+                                app.vinyl_skins_ui = true;
+                                app.vinyl_skins_ui_since = Some(Instant::now());
+                                full = true;
+                            }
+                        } else if app.vinyl_skins_ui {
+                            app.vinyl_skins_ui = false;
+                            app.vinyl_skins_ui_since = None;
+                            full = true;
+                        }
                         let mut hover_changed = false;
                         if target != app.hover_target {
                             if let Some(old) = app.hover_target.take() {
@@ -7880,6 +8659,11 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                         app.vinyl_arm_ui_since = None;
                         full = true;
                     }
+                    if app.vinyl_skins_ui || app.vinyl_skins_ui_since.is_some() {
+                        app.vinyl_skins_ui = false;
+                        app.vinyl_skins_ui_since = None;
+                        full = true;
+                    }
                     if app.mini_preview && !app.mini_size_drag {
                         app.leave_mini_preview();
                     }
@@ -7919,6 +8703,13 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
             let mut handled = false;
             APP.with(|a| {
                 if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
+                    if app.update.modal() {
+                        // Модальный оверлей обновления: клики только по его кнопкам.
+                        app.pressed = app.hits.hit(x, y).cloned();
+                        field_inv = Some(Rect::new(0, 0, app.width, app.height));
+                        handled = true;
+                        return;
+                    }
                     let l = app.current_layout();
                     if app.login.is_none() && !app.vinyl_open {
                         if l.search_edit.contains(x, y) {
@@ -8068,23 +8859,6 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
             unsafe {
                 ReleaseCapture();
             }
-                        let in_skins_ui = app.vinyl_open
-                            && !app.tonearm_catalog_open
-                            && matches!(
-                                top_hit.as_ref(),
-                                Some(widgets::Hit::VinylSkinsZone | widgets::Hit::VinylSkinsBtn)
-                            );
-                        if in_skins_ui {
-                            if !app.vinyl_skins_ui {
-                                app.vinyl_skins_ui = true;
-                                app.vinyl_skins_ui_since = Some(Instant::now());
-                                full = true;
-                            }
-                        } else if app.vinyl_skins_ui {
-                            app.vinyl_skins_ui = false;
-                            app.vinyl_skins_ui_since = None;
-                            full = true;
-                        }
             APP.with(|a| {
                 if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
                     if app.sound_drag.take().is_some() {
@@ -8140,7 +8914,7 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         WM_RBUTTONUP => {
             let (x, y) = mouse_xy(lp);
             let login_open = APP.with(|a| {
-                a.try_borrow().ok().as_ref().and_then(|o| o.as_ref()).map(|app| app.login.is_some()).unwrap_or(false)
+                a.try_borrow().ok().as_ref().and_then(|o| o.as_ref()).map(|app| app.login.is_some() || app.update.modal()).unwrap_or(false)
             });
             if !login_open {
                 show_context_menu(hwnd, x, y);
@@ -8150,11 +8924,6 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         WM_CAPTURECHANGED | WM_CANCELMODE => {
             APP.with(|a| {
                 if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
-                    if app.vinyl_skins_ui || app.vinyl_skins_ui_since.is_some() {
-                        app.vinyl_skins_ui = false;
-                        app.vinyl_skins_ui_since = None;
-                        full = true;
-                    }
                     app.scrollbar_drag = None;
                 }
             });
@@ -8177,7 +8946,7 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
             let mut content_rect: Option<Rect> = None;
             APP.with(|a| {
                 if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
-                    if app.login.is_some() || app.vinyl_open {
+                    if app.login.is_some() || app.vinyl_open || app.update.modal() {
                         return;
                     }
                     // Колесо над панелью очереди прокручивает саму очередь,
@@ -8259,6 +9028,15 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                         if wp == VK_ESCAPE {
                             app.login_cancel();
                         }
+                        return;
+                    }
+                    if app.update.modal() {
+                        // В оверлее обновления Esc/Enter закрывают его («Позже»),
+                        // остальные горячие клавиши не трогают плеер под ним.
+                        if wp == VK_ESCAPE || wp == VK_RETURN {
+                            app.update_later();
+                        }
+                        handled = true;
                         return;
                     }
                     if app.text_focus != TextFocus::None && !app.vinyl_open {
@@ -8389,7 +9167,10 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                         // Full-window overlays (sign-in / vinyl) own the whole
                         // frame: never patch only the player or content rects
                         // over them, or those patches flash through the overlay.
-                        let overlay = app.login.is_some() || app.vinyl_open || app.vinyl_t > 0.001;
+                        let overlay = app.login.is_some()
+                            || app.vinyl_open
+                            || app.vinyl_t > 0.001
+                            || app.update.modal();
                         let warm = !stale && app.first_paint_ms.is_some() && dirty.w > 0 && dirty.h > 0 && !overlay;
                         let partial = if !warm {
                             0u8
@@ -8467,6 +9248,11 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
                         app.listen_tick();
                         background = app.background;
+                        let modal_before = app.update.modal();
+                        app.update_auto_tick();
+                        if app.update.modal() && !modal_before {
+                            redraw = true;
+                        }
                         if !background && app.login.is_none() {
                             let q_before = app.search_query.clone();
                             let v_before = app.view.clone();
@@ -8578,7 +9364,13 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                 let mut direct = false;
                 APP.with(|a| {
                     if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
-                        dirty = app.anim_tick(Instant::now());
+                        if app.update.modal() {
+                            // Модальный оверлей обновления: анимации под ним не
+                            // крутятся (кадр перерисовывается по событиям/прогрессу).
+                            dirty = AnimDirty::None;
+                        } else {
+                            dirty = app.anim_tick(Instant::now());
+                        }
                         if matches!(dirty, AnimDirty::Full) {
                             place_vibe_edit(app);
                         }
@@ -8855,6 +9647,16 @@ fn install_panic_hook(crash_log: std::path::PathBuf) {
     }));
 }
 
+/// Открывает URL в браузере по умолчанию (ShellExecuteW "open").
+fn open_url_external(url: &str) -> bool {
+    unsafe {
+        let op = wide("open");
+        let file = wide(url);
+        let r = ShellExecuteW(ptr::null_mut(), op.as_ptr(), file.as_ptr(), ptr::null(), ptr::null(), SW_SHOWNORMAL);
+        r as isize > 32
+    }
+}
+
 pub fn run(token: &str) -> Result<(), String> {
     #[cfg(debug_assertions)]
     {
@@ -8870,27 +9672,41 @@ pub fn run(token: &str) -> Result<(), String> {
     // Real audio-reactive visualizer: start the WASAPI loopback capture thread.
     crate::audio_eq::start();
     let cli = parse_cli(std::env::args().skip(1));
+    let after_update = std::env::args().any(|a| a == "--after-update");
+    let update_check_allowed = std::env::var("YM_RS_NO_UPDATE").is_err()
+        && !std::env::args().any(|a| a == "--no-update-check");
 
     // Single instance: a second copy just wakes the first window and exits.
     // YM_RS_MUTEX overrides the mutex name (lets a test/second profile run alongside).
+    // `--after-update` (started by the self-updater) waits a few seconds for the
+    // previous process to exit and release the mutex instead of giving up at once.
     let mutex_name_text = std::env::var("YM_RS_MUTEX").unwrap_or_else(|_| MUTEX_NAME.to_string());
     let mutex_name = wide(&mutex_name_text);
     let mutex = unsafe {
-        SetLastError(0);
-        let m = CreateMutexW(ptr::null_mut(), 0, mutex_name.as_ptr());
-        if m.is_null() {
-            return Err("CreateMutexW failed".to_string());
-        }
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            let cls = wide(CLASS_NAME);
-            let existing = FindWindowW(cls.as_ptr(), ptr::null());
-            if !existing.is_null() {
-                PostMessageW(existing, WM_APP_SHOW_WINDOW, 0, 0);
+        let tries: usize = if after_update { 40 } else { 0 };
+        let mut acquired: HANDLE = ptr::null_mut();
+        for attempt in 0..=tries {
+            SetLastError(0);
+            let m = CreateMutexW(ptr::null_mut(), 0, mutex_name.as_ptr());
+            if m.is_null() {
+                return Err("CreateMutexW failed".to_string());
+            }
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                acquired = m;
+                break;
             }
             CloseHandle(m);
-            return Ok(());
+            if attempt == tries {
+                let cls = wide(CLASS_NAME);
+                let existing = FindWindowW(cls.as_ptr(), ptr::null());
+                if !existing.is_null() {
+                    PostMessageW(existing, WM_APP_SHOW_WINDOW, 0, 0);
+                }
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        m
+        acquired
     };
 
     let started = Instant::now();
@@ -8986,6 +9802,11 @@ pub fn run(token: &str) -> Result<(), String> {
         .map(|f| f.mixes.clone())
         .unwrap_or_default();
     let mixes_built_ms = mixes_file_saved.as_ref().map(|f| f.built_ms).unwrap_or(0);
+    let radios_file_saved = crate::radios::load();
+    let saved_radios: Vec<crate::radios::Radio> = radios_file_saved
+        .map(|f| f.radios)
+        .unwrap_or_default();
+    let weekly_saved = crate::weekly::load();
     let sp_on_start = if crate::is_spotify_profile() { crate::spotify::load_state() } else { crate::spotify::SpState::default() };
     let sp_liked_total_on_start = sp_on_start.status.as_ref().map(|s| s.liked_total).unwrap_or(sp_on_start.liked.len());
     let spotify_client_field_on_start = input::TextField::new(&settings_on_start.spotify_client_id);
@@ -8994,6 +9815,17 @@ pub fn run(token: &str) -> Result<(), String> {
     let _ = tx_audio.send(AudioCmd::SetFx(settings_on_start.fx.clone()));
     let listen_path = store::listen_history_file();
     let listen = listen::ListenLog::load_from(&listen_path);
+    let rewards_path = crate::rewards::rewards_file();
+    let mut rewards = crate::rewards::load_from(&rewards_path);
+    // Уже выбранные стили визуализатора — считаем «попробованными» (для «Неона»).
+    for (pi, p) in viz::VizPlace::ALL.iter().enumerate() {
+        let raw = match pi {
+            0 => settings_on_start.viz_mini.style.as_str(),
+            1 => settings_on_start.viz_player.style.as_str(),
+            _ => settings_on_start.viz_bar.style.as_str(),
+        };
+        crate::rewards::note_viz_style(&mut rewards, pi, viz::resolve_style(*p, raw));
+    }
     let volume = crate::load_volume();
     let rng_state = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -9164,6 +9996,17 @@ pub fn run(token: &str) -> Result<(), String> {
         mixes_building: false,
         mixes_gen: 0,
         mixes_scroll: 0,
+        saved_radios,
+        radio_building: None,
+        saved_radio: None,
+        radio_gen: 0,
+        radio_auto_gen: 0,
+        radio_auto_inflight: None,
+        radio_auto_last_check_ms: 0,
+        radio_auto_retry_at_ms: 0,
+        weekly: weekly_saved,
+        weekly_loading: false,
+        weekly_gen: 0,
         sp: sp_on_start,
         sp_status: None,
         sp_auth_pending: false,
@@ -9202,6 +10045,13 @@ pub fn run(token: &str) -> Result<(), String> {
         vinyl_progress: 0.0,
         vinyl_arm_ui: false,
         vinyl_arm_ui_since: None,
+        tonearm_catalog_open: false,
+        tonearm_catalog_t: 0.0,
+        vinyl_skins_ui: false,
+        vinyl_skins_ui_since: None,
+        rewards,
+        rewards_path,
+        reward_genres_inflight: HashSet::new(),
         background: false,
         background_paused: false,
         mini_open: false,
@@ -9229,6 +10079,10 @@ pub fn run(token: &str) -> Result<(), String> {
         mini_spin_vel: 0.0,
         stream_partial: false,
         stream_path: None,
+        update: crate::updater::UpdateUi::default(),
+        update_check_allowed,
+        update_started_ms: crate::updater::now_ms(),
+        update_auto_backoff_until: 0,
     };
     APP.with(|a| {
         let mut slot = a.borrow_mut();
@@ -9236,6 +10090,7 @@ pub fn run(token: &str) -> Result<(), String> {
         if let Some(app) = slot.as_mut() {
             app.refresh_rows();
             app.restore_scroll(&last_view);
+            app.rewards_evaluate();
         }
     });
 
@@ -9301,17 +10156,6 @@ pub fn run(token: &str) -> Result<(), String> {
     APP.with(|a| {
         if let Some(app) = a.borrow().as_ref() {
             let _ = app.tx_audio.send(AudioCmd::SetVolume(volume));
-    let rewards_path = crate::rewards::rewards_file();
-    let mut rewards = crate::rewards::load_from(&rewards_path);
-    // Уже выбранные стили визуализатора — считаем «попробованными» (для «Неона»).
-    for (pi, p) in viz::VizPlace::ALL.iter().enumerate() {
-        let raw = match pi {
-            0 => settings_on_start.viz_mini.style.as_str(),
-            1 => settings_on_start.viz_player.style.as_str(),
-            _ => settings_on_start.viz_bar.style.as_str(),
-        };
-        crate::rewards::note_viz_style(&mut rewards, pi, viz::resolve_style(*p, raw));
-    }
         }
     });
 
@@ -9520,13 +10364,6 @@ mod tests {
         n.set_scroll(120);
         n.open(View::Collection);
         assert_eq!(*n.current(), View::Collection);
-        tonearm_catalog_open: false,
-        tonearm_catalog_t: 0.0,
-        vinyl_skins_ui: false,
-        vinyl_skins_ui_since: None,
-        rewards,
-        rewards_path,
-        reward_genres_inflight: HashSet::new(),
         assert_eq!(n.scroll, 0);
 
         assert!(n.back());
@@ -9565,7 +10402,6 @@ mod tests {
     }
 
     #[test]
-            app.rewards_evaluate();
     fn greeting_by_hour() {
         assert_eq!(greeting(2, ""), "Доброй ночи");
         assert_eq!(greeting(8, ""), "Доброе утро");
