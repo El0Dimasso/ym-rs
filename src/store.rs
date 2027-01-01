@@ -177,6 +177,8 @@ pub struct Settings {
     pub viz_bar: VizSetting,
     /// Задержка визуализатора, мс (компенсация задержки вывода звука).
     pub viz_delay_ms: u16,
+    /// Зимний снежок за окном (1 декабря — 28 февраля). По умолчанию включён.
+    pub snow: bool,
     /// Настройки собственного звукового тракта (общие для всех профилей).
     pub fx: crate::audio_fx::FxSettings,
     /// Автоматически проверять обновления на GitHub (раз в сутки).
@@ -207,6 +209,7 @@ impl Default for Settings {
             viz_player: VizSetting::for_place(crate::ui::viz::VizPlace::Player),
             viz_bar: VizSetting::for_place(crate::ui::viz::VizPlace::Bar),
             viz_delay_ms: crate::audio_eq::DELAY_DEFAULT_MS,
+            snow: true,
             fx: crate::audio_fx::FxSettings::default(),
             update_check_enabled: true,
             update_last_check_ms: 0,
@@ -456,6 +459,7 @@ pub fn settings_to_json(s: &Settings) -> Value {
         "viz_player": viz(&s.viz_player),
         "viz_bar": viz(&s.viz_bar),
         "viz_delay_ms": s.viz_delay_ms,
+        "snow": s.snow,
         "fx": crate::audio_fx::fx_to_json(&s.fx),
         "update_check_enabled": s.update_check_enabled,
         "update_last_check_ms": s.update_last_check_ms,
@@ -633,6 +637,7 @@ pub fn settings_from_json(v: &Value) -> Settings {
             .and_then(|x| x.as_u64())
             .map(|x| x.min(crate::audio_eq::DELAY_MAX_MS as u64) as u16)
             .unwrap_or(d.viz_delay_ms),
+        snow: v.get("snow").and_then(Value::as_bool).unwrap_or(d.snow),
         fx: crate::audio_fx::fx_from_json(v.get("fx")),
         update_check_enabled: v
             .get("update_check_enabled")
@@ -1026,6 +1031,7 @@ mod tests {
             viz_player: VizSetting { style: "orbit".into(), strength: -40 },
             viz_bar: VizSetting { style: "mirror".into(), strength: 60 },
             viz_delay_ms: 170,
+            snow: false,
             fx: crate::audio_fx::FxSettings::default(),
             sidebar_collapsed: true,
             pinned_playlists: vec![
@@ -1047,6 +1053,13 @@ mod tests {
         assert_eq!(sp.spotify_client_id, "id");
         assert_eq!(sp.pinned_spotify, vec!["a".to_string(), "b".to_string()]);
         // mini_size: отсутствует → 236, выходит за диапазон → 150/420.
+        assert!(Settings::default().snow);
+        assert!(!settings_from_json(&json!({"snow": false})).snow);
+        assert!(settings_from_json(&json!({})).snow);
+        assert!(settings_from_json(&json!({"snow": "нет"})).snow);
+        let snow_off = Settings { snow: false, ..Settings::default() };
+        assert_eq!(settings_to_json(&snow_off)["snow"], false);
+        assert!(!settings_from_json(&settings_to_json(&snow_off)).snow);
         assert_eq!(settings_from_json(&serde_json::json!({})).mini_size, 236);
         assert_eq!(settings_from_json(&serde_json::json!({"mini_size": 10})).mini_size, 150);
         assert_eq!(settings_from_json(&serde_json::json!({"mini_size": 999})).mini_size, 420);

@@ -1367,7 +1367,9 @@ fn paint_login(app: &mut App, g: &G, dpi: u32) {
             g.fill_round(box_, s(14, dpi) as f32, theme::CARD);
             g.stroke_round(box_, s(14, dpi) as f32, theme::mix(theme::BORDER, theme::ACCENT, 0.55), 1.0);
             let f_code = Font::new(sf(32, dpi), true);
-            let shown = code.user_code.to_uppercase();
+            // Show the code exactly as the server issued it (Yandex uses
+            // lowercase; changing the case makes the confirmation page reject it).
+            let shown = code.user_code.as_str();
             g.text(&shown, &f_code, box_, theme::TEXT, TextFlags::CENTER | TextFlags::VCENTER);
             g.text(
                 "Откройте страницу в браузере и введите этот код. Можно открыть её на телефоне или другом компьютере, где вы уже вошли в Яндекс.",
@@ -5800,6 +5802,44 @@ fn paint_settings(app: &mut App, g: &G, c: Rect, dpi: u32) {
             }
             add_hit(app, cell, area, hit);
         }
+    }
+
+    // 1d. ОФОРМЛЕНИЕ: снежок (1 декабря — 28 февраля).
+    let sn = lay.snow;
+    if onscreen(sn) {
+        g.fill_round(sn, s(12, dpi) as f32, theme::CARD);
+        let sn_text_w = (sn.w - s(160, dpi)).max(0);
+        g.text(
+            "Снежок",
+            &f_title,
+            Rect::new(sn.x + pad, sn.y + s(8, dpi), sn_text_w, s(22, dpi)),
+            theme::TEXT,
+            TextFlags::LEFT | TextFlags::VCENTER,
+        );
+        let hint = if app.snow_season {
+            "Идёт с 1 декабря по 28 февраля. Можно выключить."
+        } else {
+            "Появляется сам с 1 декабря по 28 февраля."
+        };
+        g.text(
+            hint,
+            &f_text,
+            Rect::new(sn.x + pad, sn.y + s(30, dpi), sn_text_w, s(16, dpi)),
+            theme::TEXT_DIM,
+            TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS,
+        );
+        let on = app.settings.snow;
+        button_clipped(
+            app,
+            g,
+            lay.snow_toggle,
+            if on { "Снег: вкл" } else { "Снег: выкл" },
+            None,
+            Hit::SettingsSnowToggle,
+            on,
+            dpi,
+            area,
+        );
     }
 
     // 2. ЗВУК: карточка с вкладками и ползунками собственного тракта.

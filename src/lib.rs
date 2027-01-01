@@ -18,6 +18,7 @@ pub mod player;
 pub mod radios;
 pub mod rewards;
 pub mod sha256;
+pub mod snow;
 pub mod spotify;
 pub mod store;
 pub mod ui;

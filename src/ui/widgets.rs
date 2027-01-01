@@ -400,6 +400,10 @@ pub struct SettingsLayout {
     pub viz_delay: Rect,
     /// Delay slider track inside the delay card.
     pub viz_delay_track: Rect,
+    /// Карточка «Снежок» (1 декабря — 28 февраля).
+    pub snow: Rect,
+    /// Кнопка «Снег: вкл / выкл» в карточке снега.
+    pub snow_toggle: Rect,
     /// Карточка «Тонармы» (базовые + награды).
     pub tonearms: Rect,
     /// Прямоугольники карточек тонармов (по одному на `draw::TONEARM_SKINS`, тот же порядок).
@@ -512,6 +516,17 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
     }
     y = tonearms.bottom();
 
+    // 1d. ОФОРМЛЕНИЕ: снежок (1 декабря — 28 февраля).
+    y += s(10, dpi);
+    let snow = Rect::new(x, y, w, s(66, dpi));
+    let snow_toggle = Rect::new(
+        snow.right() - pad - s(120, dpi),
+        snow.y + s(18, dpi),
+        s(120, dpi),
+        s(30, dpi),
+    );
+    y = snow.bottom();
+
     // 2. ЗВУК: собственная карточка с вкладками и ползунками.
     y += s(12, dpi);
     headers[1] = Rect::new(x, y, w, hh);
@@ -589,6 +604,8 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
         viz_tracks,
         viz_delay,
         viz_delay_track,
+        snow,
+        snow_toggle,
         tonearms,
         tonearm_cards,
         tray,
@@ -795,6 +812,7 @@ pub enum Hit {
     SettingsLimit(u32),
     SettingsTrayToggle,
     SettingsDiscordToggle,
+    SettingsSnowToggle,
     SettingsAiToggle,
     /// Вкладка карточки «Звук» (0..9).
     SoundTab(u8),
@@ -1267,6 +1285,7 @@ mod tests {
             Hit::SettingsLimit(1024),
             Hit::VibeCreate,
             Hit::CollectionLiked,
+            Hit::SettingsSnowToggle,
         ];
         for h in content {
             assert_eq!(hover_region(&h), HoverRegion::Content, "{h:?}");
@@ -1404,7 +1423,7 @@ mod tests {
             let l = settings_layout(c, dpi, 0);
             let a = settings_area(c, dpi);
             let cards = [
-                l.mini, l.viz[0], l.viz[1], l.viz[2], l.viz_delay, l.tonearms, l.sound, l.tray,
+                l.mini, l.viz[0], l.viz[1], l.viz[2], l.viz_delay, l.tonearms, l.snow, l.sound, l.tray,
                 l.cache, l.ai, l.year, l.about,
             ];
             for card in cards.iter().chain(l.headers.iter()) {
@@ -1416,13 +1435,16 @@ mod tests {
             // header 5, year, about.
             let order = [
                 l.headers[0], l.mini, l.viz[0], l.viz[1], l.viz[2], l.viz_delay,
-                l.tonearms, l.headers[1], l.sound, l.headers[2], l.tray, l.headers[3], l.cache,
+                l.tonearms, l.snow, l.headers[1], l.sound, l.headers[2], l.tray, l.headers[3], l.cache,
                 l.headers[4], l.ai, l.headers[5], l.year, l.about,
             ];
             for pair in order.windows(2) {
                 assert!(pair[0].bottom() <= pair[1].y, "settings blocks overlap: {:?} then {:?}", pair[0], pair[1]);
             }
             assert!(l.about.bottom() <= a.y + l.total_h, "about must be inside total height");
+            assert_eq!(l.snow.h, s(66, dpi));
+            assert!(l.snow_toggle.x >= l.snow.x && l.snow_toggle.right() <= l.snow.right());
+            assert!(l.snow_toggle.y >= l.snow.y && l.snow_toggle.bottom() <= l.snow.bottom());
             assert_eq!(l.sound.h, s(SOUND_CARD_H, dpi));
             assert_eq!(l.viz[0].h, s(VIZ_CARD_H, dpi));
             assert!(l.mini_track.x >= l.mini.x && l.mini_track.right() <= l.mini.right());

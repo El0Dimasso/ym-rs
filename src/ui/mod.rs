@@ -6,6 +6,7 @@ pub mod draw;
 pub mod icons;
 pub mod input;
 pub mod login;
+pub mod snow_layer;
 pub mod sound_page;
 pub mod theme;
 pub mod views;
@@ -1086,6 +1087,20 @@ pub struct App {
     /// The mini window needs a repaint this animation tick (set by `anim_tick`).
     pub mini_dirty: bool,
     pub mini_hwnd: HWND,
+    // Зимний снежок: отдельное прозрачное click-through окно поверх главного.
+    pub snow: crate::snow::Snow,
+    pub snow_hwnd: HWND,
+    pub snow_pixels: Vec<u32>,
+    pub snow_w: i32,
+    pub snow_h: i32,
+    /// Снежное окно сейчас показано.
+    pub snow_shown: bool,
+    /// Накопитель времени до следующего кадра снега (33 мс).
+    pub snow_acc_ms: u64,
+    /// Метка прошлого тика симуляции.
+    pub snow_last: Option<Instant>,
+    /// Сейчас зимний сезон (1 декабря — 28 февраля), обновляется в `listen_tick`.
+    pub snow_season: bool,
     pub mini_drag: Option<(i32, i32)>,
     pub mini_auto: bool,
     pub mini_hover: Option<widgets::MiniHit>,
@@ -1571,7 +1586,7 @@ impl App {
             Some(c) => c,
             None => return,
         };
-        self.copy_to_clipboard(&code.to_uppercase());
+        self.copy_to_clipboard(&code);
         if let Some(st) = self.login.as_mut() {
             st.copied_until = Some(Instant::now() + Duration::from_millis(2500));
         }
@@ -1991,6 +2006,7 @@ impl App {
             H::SettingsLimit(mb) => self.settings_set_limit(mb as u64),
             H::SettingsTrayToggle => self.settings_toggle_tray(),
             H::SettingsDiscordToggle => self.settings_toggle_discord(),
+            H::SettingsSnowToggle => self.toggle_snow(),
             H::SettingsAiToggle => self.settings_toggle_ai(),
             H::SettingsYearReview => self.open_year_review(),
             H::YearShare => self.make_postcard(),
@@ -3281,6 +3297,12 @@ impl App {
         self.sync_discord();
     }
 
+    /// Включает/выключает зимний снежок и сразу сохраняет настройку.
+    pub fn toggle_snow(&mut self) {
+        self.settings.snow = !self.settings.snow;
+        let _ = store::save_settings(&self.settings);
+    }
+
     /// Human-readable place the current queue came from: playlist / album /
     /// artist / wave / search / liked / home.
     pub fn playback_location(&self) -> String {
@@ -4444,6 +4466,7 @@ impl App {
     /// cannot add minutes). Persists with a ~2 s debounce.
     pub fn listen_tick(&mut self) {
         let now = Instant::now();
+        self.snow_season = crate::snow::in_season(&crate::listen::now_stamp());
         let playing = self.want_playing
             && !self.paused
             && self.audio_playing
@@ -4540,6 +4563,47 @@ impl App {
         self.hover_left = None;
     }
 
+    /// Снег вообще должен идти: включён в настройках, зимний сезон и окно не в фоне.
+    pub fn snow_visible(&self) -> bool {
+        self.settings.snow && self.snow_season && !self.background
+    }
+
+    /// Тик снега из `TIMER_ANIM` (вызывается каждый кадр 16 мс, рисуем ~30 fps).
+    fn snow_step(&mut self, hwnd: HWND) {
+        if !self.snow_visible() {
+            if self.snow_shown && !self.snow_hwnd.is_null() {
+                unsafe {
+                    ShowWindow(self.snow_hwnd, SW_HIDE);
+                }
+                self.snow_shown = false;
+            }
+            self.snow_last = None;
+            self.snow_acc_ms = 0;
+            return;
+        }
+        if self.snow_hwnd.is_null() {
+            return;
+        }
+        let now = Instant::now();
+        let dt_ms = self
+            .snow_last
+            .map(|t| now.duration_since(t).as_millis().min(100) as u64)
+            .unwrap_or(16);
+        self.snow_last = Some(now);
+        self.snow.tick(dt_ms as f32 / 1000.0);
+        self.snow_acc_ms += dt_ms;
+        if self.snow_acc_ms >= snow_layer::SNOW_FRAME_MS || !self.snow_shown {
+            self.snow_acc_ms = 0;
+            if !self.snow_shown {
+                unsafe {
+                    ShowWindow(self.snow_hwnd, 4); // SW_SHOWNOACTIVATE
+                }
+                self.snow_shown = true;
+            }
+            snow_layer::present_snow(self, hwnd);
+        }
+    }
+
     /// Включает или выключает фоновремя для главного окна.
     fn set_background(&mut self, hwnd: HWND, on: bool) {
         if self.background == on {
@@ -4547,6 +4611,15 @@ impl App {
         }
         self.background = on;
         if on {
+            // Фоновый режим: окно снега прячем (TIMER_ANIM при этом останавливается).
+            if !self.snow_hwnd.is_null() {
+                unsafe {
+                    ShowWindow(self.snow_hwnd, SW_HIDE);
+                }
+            }
+            self.snow_shown = false;
+            self.snow_last = None;
+            self.snow_acc_ms = 0;
             // Прячем наведение и не копим догоняющие анимации во время скрытия.
             self.hover = None;
             self.hover_target = None;
@@ -7487,6 +7560,7 @@ const LR_DEFAULTSIZE: u32 = 0x40;
 const IDC_ARROW: usize = 32512;
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const WM_DESTROY: u32 = 0x0002;
+const WM_MOVE: u32 = 0x0003;
 const WM_SIZE: u32 = 0x0005;
 const WM_PAINT: u32 = 0x000F;
 const WM_CLOSE: u32 = 0x0010;
@@ -7698,6 +7772,7 @@ extern "system" {
     fn LoadImageW(inst: HINSTANCE, name: *const u16, ty: u32, cx: i32, cy: i32, flags: u32) -> HANDLE;
     fn LoadCursorW(inst: HINSTANCE, name: *const u16) -> HCURSOR;
     fn GetWindowRect(hwnd: HWND, rect: *mut RECT) -> i32;
+    fn GetClientRect(hwnd: HWND, rect: *mut RECT) -> i32;
     fn GetWindowPlacement(hwnd: HWND, wp: *mut WINDOWPLACEMENT) -> i32;
     fn GetDpiForSystem() -> u32;
     fn SetProcessDpiAwarenessContext(value: isize) -> i32;
@@ -8532,6 +8607,28 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
     trace(&format!("msg {msg:04X} wp {wp:X} lp {lp:X}"));
     match msg {
         WM_ERASEBKGND => 1,
+        WM_MOVE => {
+            APP.with(|a| {
+                if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
+                    if app.snow_shown && !app.snow_hwnd.is_null() {
+                        let mut pt = POINT { x: 0, y: 0 };
+                        unsafe {
+                            ClientToScreen(hwnd, &mut pt);
+                            let _ = SetWindowPos(
+                                app.snow_hwnd,
+                                ptr::null_mut(),
+                                pt.x,
+                                pt.y,
+                                0,
+                                0,
+                                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                }
+            });
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_SIZE => {
             let w = (lp & 0xFFFF) as i32;
             let h = ((lp >> 16) & 0xFFFF) as i32;
@@ -9527,6 +9624,7 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                             let mh = app.mini_hwnd;
                             views::present_mini(app, mh);
                         }
+                        app.snow_step(hwnd);
                     }
                 });
                 if matches!(dirty, AnimDirty::Chrome) && present_chrome_direct(hwnd) {
@@ -10171,6 +10269,15 @@ pub fn run(token: &str) -> Result<(), String> {
         mini_open: false,
         mini_dirty: false,
         mini_hwnd: ptr::null_mut(),
+        snow: crate::snow::Snow::new(1200.0, 700.0),
+        snow_hwnd: ptr::null_mut(),
+        snow_pixels: Vec::new(),
+        snow_w: 0,
+        snow_h: 0,
+        snow_shown: false,
+        snow_acc_ms: 0,
+        snow_last: None,
+        snow_season: crate::snow::in_season(&crate::listen::now_stamp()),
         mini_drag: None,
         mini_auto: false,
         mini_hover: None,
@@ -10244,6 +10351,22 @@ pub fn run(token: &str) -> Result<(), String> {
             hIconSm: wc.hIconSm,
         };
         RegisterClassExW(&wc_mini);
+        let snow_cls = wide(snow_layer::SNOW_CLASS);
+        let wc_snow = WNDCLASSEXW {
+            cbSize: wc.cbSize,
+            style: 0,
+            lpfnWndProc: Some(snow_layer::snow_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: ptr::null_mut(),
+            hCursor: wc.hCursor,
+            hbrBackground: ptr::null_mut(),
+            lpszMenuName: ptr::null(),
+            lpszClassName: snow_cls.as_ptr(),
+            hIconSm: ptr::null_mut(),
+        };
+        RegisterClassExW(&wc_snow);
         let title = wide("YandexMusic(Rust)");
         let hwnd = CreateWindowExW(
             0,
@@ -10267,7 +10390,11 @@ pub fn run(token: &str) -> Result<(), String> {
         PostMessageW(hwnd, WM_APP_EVENT, 0, 0);
         hwnd
     };
+    let snow_hwnd = unsafe { snow_layer::create_snow_window(hwnd) };
     APP.with(|a| {
+        if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
+            app.snow_hwnd = snow_hwnd;
+        }
         if let Some(app) = a.borrow().as_ref() {
             let _ = app.tx_audio.send(AudioCmd::SetVolume(volume));
         }
