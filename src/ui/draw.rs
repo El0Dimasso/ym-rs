@@ -104,6 +104,8 @@ gdip_imports! {
     fn GdipDrawLine(graphics: *mut c_void, pen: *mut c_void, x1: f32, y1: f32, x2: f32, y2: f32) -> Status;
     fn GdipCreatePen1(argb: u32, width: f32, unit: i32, pen: *mut *mut c_void) -> Status;
     fn GdipDeletePen(pen: *mut c_void) -> Status;
+    fn GdipSetPenStartCap(pen: *mut c_void, cap: i32) -> Status;
+    fn GdipSetPenEndCap(pen: *mut c_void, cap: i32) -> Status;
     fn GdipCreateLineBrushFromRect(rect: *const RectF, c1: u32, c2: u32, mode: i32, wrap: i32, brush: *mut *mut c_void) -> Status;
     fn GdipCreateFontFamilyFromName(name: *const u16, collection: *mut c_void, family: *mut *mut c_void) -> Status;
     fn GdipNewPrivateFontCollection(collection: *mut *mut c_void) -> Status;
@@ -830,6 +832,100 @@ impl G {
             raw::GdipDeletePen(pen);
         }
         prof_add(PROF_LINE, t);
+    }
+
+    /// Залитый эллипс с произвольным центром и полуосями (AA включён).
+    pub fn fill_ellipse_f(&self, cx: f32, cy: f32, rx: f32, ry: f32, argb: u32) {
+        if self.0.is_null() || rx <= 0.0 || ry <= 0.0 {
+            return;
+        }
+        let t = prof_start();
+        unsafe {
+            let mut b: *mut c_void = std::ptr::null_mut();
+            if raw::GdipCreateSolidFill(argb, &mut b) == 0 && !b.is_null() {
+                raw::GdipFillEllipse(self.0, b, cx - rx, cy - ry, rx * 2.0, ry * 2.0);
+                raw::GdipDeleteBrush(b);
+            }
+        }
+        prof_add(PROF_ELLIPSE, t);
+    }
+
+    /// Контур эллипса (AA).
+    pub fn stroke_ellipse_f(&self, cx: f32, cy: f32, rx: f32, ry: f32, argb: u32, width: f32) {
+        if self.0.is_null() || rx <= 0.0 || ry <= 0.0 {
+            return;
+        }
+        let t = prof_start();
+        unsafe {
+            let mut pen: *mut c_void = std::ptr::null_mut();
+            if raw::GdipCreatePen1(argb, width.max(0.5), 2 /*UnitPixel*/, &mut pen) == 0 && !pen.is_null() {
+                raw::GdipDrawEllipse(self.0, pen, cx - rx, cy - ry, rx * 2.0, ry * 2.0);
+                raw::GdipDeletePen(pen);
+            }
+        }
+        prof_add(PROF_ELLIPSE, t);
+    }
+
+    /// Отрезок с круглыми концами (AA).
+    pub fn draw_line_f(&self, x1: f32, y1: f32, x2: f32, y2: f32, argb: u32, width: f32) {
+        if self.0.is_null() {
+            return;
+        }
+        let t = prof_start();
+        unsafe {
+            let mut pen: *mut c_void = std::ptr::null_mut();
+            if raw::GdipCreatePen1(argb, width.max(0.5), 2, &mut pen) == 0 && !pen.is_null() {
+                raw::GdipSetPenStartCap(pen, 2 /*LineCapRound*/);
+                raw::GdipSetPenEndCap(pen, 2);
+                raw::GdipDrawLine(self.0, pen, x1, y1, x2, y2);
+                raw::GdipDeletePen(pen);
+            }
+        }
+        prof_add(PROF_LINE, t);
+    }
+
+    /// Заливка произвольного float-полигона (AA, FillModeWinding = 1).
+    pub fn fill_poly_f(&self, pts: &[(f32, f32)], argb: u32) {
+        if self.0.is_null() || pts.len() < 3 {
+            return;
+        }
+        let t = prof_start();
+        unsafe {
+            let mut p: *mut c_void = std::ptr::null_mut();
+            if raw::GdipCreatePath(1, &mut p) != 0 || p.is_null() {
+                return;
+            }
+            for w in pts.windows(2) {
+                raw::GdipAddPathLine(p, w[0].0, w[0].1, w[1].0, w[1].1);
+            }
+            let (a, b) = (pts[pts.len() - 1], pts[0]);
+            raw::GdipAddPathLine(p, a.0, a.1, b.0, b.1);
+            raw::GdipClosePathFigure(p);
+            let mut br: *mut c_void = std::ptr::null_mut();
+            if raw::GdipCreateSolidFill(argb, &mut br) == 0 && !br.is_null() {
+                raw::GdipFillPath(self.0, br, p);
+                raw::GdipDeleteBrush(br);
+            }
+            raw::GdipDeletePath(p);
+        }
+        prof_add(PROF_POLY, t);
+    }
+
+    /// Радиальное свечение: 6 концентрических `fill_ellipse_f` с убывающими
+    /// радиусом и альфой. `rgb` — 0xRRGGBB, `alpha` — 0..1 (вершинная яркость).
+    pub fn draw_glow(&self, cx: f32, cy: f32, radius: f32, rgb: u32, alpha: f32) {
+        if radius <= 0.5 || alpha <= 0.004 {
+            return;
+        }
+        const K: [f32; 6] = [1.0, 0.82, 0.64, 0.46, 0.30, 0.16];
+        const W: [f32; 6] = [0.22, 0.18, 0.14, 0.10, 0.07, 0.04];
+        for i in 0..6 {
+            let r = radius * K[i];
+            let a = (alpha * W[i] * 255.0).round().clamp(0.0, 255.0) as u32;
+            if a >= 1 {
+                self.fill_ellipse_f(cx, cy, r, r, (a << 24) | (rgb & 0x00FF_FFFF));
+            }
+        }
     }
 
     pub fn text(&self, s: &str, font: &Font, r: Rect, argb: u32, flags: TextFlags) {

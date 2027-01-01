@@ -9,6 +9,7 @@ pub mod login;
 pub mod snow_layer;
 pub mod sound_page;
 pub mod theme;
+pub mod tonearm_fx;
 pub mod views;
 pub mod widgets;
 

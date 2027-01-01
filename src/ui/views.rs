@@ -8,6 +8,7 @@ use super::icons::{self, Icon};
 use super::input;
 use super::sound_page;
 use super::theme::{self, s};
+use super::tonearm_fx;
 use super::viz;
 use super::widgets::{self, Hit, HoverGroup, Layout};
 use super::{now_ms, App, Rect, TextFocus, View, COL_TAB_ALBUMS, COL_TAB_ARTISTS, COL_TAB_OVERVIEW, COL_TAB_TRACKS};
@@ -4517,6 +4518,22 @@ fn paint_vinyl_overlay(app: &mut App, g: &G, l: &Layout) {
     if !paint_vinyl_tonearm(g, skin_idx, pivot, ang, arm_len) {
         paint_vinyl_arm_fallback(g, dpi, r_disc, pivot, ang, arm_len);
     }
+    // Живые эффекты поверх трубы тонарма и до стрелок переключения трека.
+    let fx_tip = (pivot.0 + dir.0 * arm_len * 0.92, pivot.1 + dir.1 * arm_len * 0.92);
+    let fx_geom = tonearm_fx::FxGeom {
+        cx,
+        cy,
+        r_disc,
+        pivot,
+        ang,
+        arm_len,
+        arm_mid,
+        tip: fx_tip,
+        w,
+        h,
+    };
+    let fx_drive = app.viz;
+    tonearm_fx::paint(g, draw::TONEARM_SKINS[skin_idx].id, &fx_geom, &fx_drive, dpi);
     // Skin arrows: hit zones stay active while the overlay is open; visually
     // they fade in while the cursor is in the tonearm/arrow zone.
     if app.vinyl_open && !app.tonearm_catalog_open {
