@@ -4639,10 +4639,11 @@ pub struct MiniCache {
     badge_w: i32,
     badge_h: i32,
     frame: Vec<u32>,
-    viz_lut: Vec<u8>,
+    /// Premultiplied ARGB ячейки мини-визуализатора (билинейная выборка).
+    viz_lut: Vec<u32>,
 }
 
-const VIZ_LUT_N: usize = 64;
+const VIZ_LUT_N: usize = 96;
 
 struct MiniSprite {
     key: Option<(i32, u32, u32)>,
@@ -4671,9 +4672,26 @@ impl Default for MiniCache {
             badge_w: 0,
             badge_h: 0,
             frame: Vec::new(),
-            viz_lut: vec![0u8; VIZ_LUT_N * VIZ_LUT_N],
+            viz_lut: vec![0u32; VIZ_LUT_N * VIZ_LUT_N],
         }
     }
+}
+
+/// Билинейная интерполяция четырёх premultiplied ARGB ячеек LUT.
+#[inline]
+fn bilerp_argb(p00: u32, p01: u32, p10: u32, p11: u32, tx: f32, ty: f32) -> u32 {
+    let w00 = (1.0 - tx) * (1.0 - ty);
+    let w01 = tx * (1.0 - ty);
+    let w10 = (1.0 - tx) * ty;
+    let w11 = tx * ty;
+    let mix = |shift: u32| -> u32 {
+        let v = ((p00 >> shift) & 0xFF) as f32 * w00
+            + ((p01 >> shift) & 0xFF) as f32 * w01
+            + ((p10 >> shift) & 0xFF) as f32 * w10
+            + ((p11 >> shift) & 0xFF) as f32 * w11;
+        v.round().clamp(0.0, 255.0) as u32
+    };
+    (mix(24) << 24) | (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 
 /// Source-over of premultiplied ARGB `src` onto premultiplied `dst`.
@@ -5224,30 +5242,39 @@ pub fn present_mini(app: &mut App, hwnd: *mut std::ffi::c_void) {
     );
     overlay_layer(&mut cache.frame, w, h, &cache.sleeve, sz, sz, sr.x, sr.y);
     if drive.active && sz > 0 {
-        // Expensive per-pixel trigonometry is evaluated once on a coarse
-        // 64×64 alpha grid; the pixel loop only looks the value up and blends.
+        // Expensive per-pixel trigonometry is evaluated once on a 96×96 grid
+        // (premultiplied ARGB with a soft warm/cool tint); the pixel loop
+        // samples it bilinearly so there is no blockiness at 2–3 px cells.
         let sz_f = sz as f32;
-        for iy in 0..VIZ_LUT_N {
-            let dy = ((iy as f32 + 0.5) / VIZ_LUT_N as f32 - 0.5) * sz_f;
-            for ix in 0..VIZ_LUT_N {
-                let dx = ((ix as f32 + 0.5) / VIZ_LUT_N as f32 - 0.5) * sz_f;
-                let a = viz::mini_visualizer_alpha(dx, dy, sz_f, &drive, viz_style, viz_gain);
-                cache.viz_lut[iy * VIZ_LUT_N + ix] = a.round().clamp(0.0, 255.0) as u8;
-            }
-        }
+        let n_f = VIZ_LUT_N as f32;
+        viz::mini_visualizer_lut_into(sz_f, &drive, viz_style, viz_gain, VIZ_LUT_N, &mut cache.viz_lut);
+        let lut = &cache.viz_lut;
+        let n_i = VIZ_LUT_N as i32;
         for yy in 0..sz {
             let row_y = yy as f32 + 0.5;
             let full_row = row_y >= rad_s && row_y <= sz_f - rad_s;
-            let iy = ((yy * VIZ_LUT_N as i32) / sz).min(VIZ_LUT_N as i32 - 1) as usize;
-            let lut_row = iy * VIZ_LUT_N;
+            let fy = (row_y / sz_f) * n_f - 0.5;
+            let y0 = fy.floor() as i32;
+            let ty = (fy - y0 as f32).clamp(0.0, 1.0);
+            let y0c = y0.clamp(0, n_i - 1) as usize;
+            let y1c = (y0 + 1).clamp(0, n_i - 1) as usize;
+            let r0 = y0c * VIZ_LUT_N;
+            let r1 = y1c * VIZ_LUT_N;
             for xx in 0..sz {
                 if !full_row && !in_rounded_rect(xx as f32 + 0.5, row_y, sz_f, sz_f, rad_s) {
                     continue;
                 }
-                let ix = ((xx * VIZ_LUT_N as i32) / sz).min(VIZ_LUT_N as i32 - 1) as usize;
-                let a8 = cache.viz_lut[lut_row + ix] as u32;
-                if a8 >= 1 {
-                    let src = (a8 << 24) | (a8 << 16) | (a8 << 8) | a8;
+                let fx = ((xx as f32 + 0.5) / sz_f) * n_f - 0.5;
+                let x0 = fx.floor() as i32;
+                let tx = (fx - x0 as f32).clamp(0.0, 1.0);
+                let x0c = x0.clamp(0, n_i - 1) as usize;
+                let x1c = (x0 + 1).clamp(0, n_i - 1) as usize;
+                let p00 = lut[r0 + x0c];
+                let p01 = lut[r0 + x1c];
+                let p10 = lut[r1 + x0c];
+                let p11 = lut[r1 + x1c];
+                let src = bilerp_argb(p00, p01, p10, p11, tx, ty);
+                if src >= 0x0100_0000 {
                     blend_over(&mut cache.frame[((sr.y + yy) * w + sr.x + xx) as usize], src);
                 }
             }

@@ -106,6 +106,7 @@ gdip_imports! {
     fn GdipDeletePen(pen: *mut c_void) -> Status;
     fn GdipSetPenStartCap(pen: *mut c_void, cap: i32) -> Status;
     fn GdipSetPenEndCap(pen: *mut c_void, cap: i32) -> Status;
+    fn GdipSetPenLineJoin(pen: *mut c_void, join: i32) -> Status;
     fn GdipCreateLineBrushFromRect(rect: *const RectF, c1: u32, c2: u32, mode: i32, wrap: i32, brush: *mut *mut c_void) -> Status;
     fn GdipCreateFontFamilyFromName(name: *const u16, collection: *mut c_void, family: *mut *mut c_void) -> Status;
     fn GdipNewPrivateFontCollection(collection: *mut *mut c_void) -> Status;
@@ -926,6 +927,55 @@ impl G {
                 self.fill_ellipse_f(cx, cy, r, r, (a << 24) | (rgb & 0x00FF_FFFF));
             }
         }
+    }
+
+    /// Скруглённый прямоугольник с float-координатами (AA).
+    pub fn fill_round_f(&self, x: f32, y: f32, w: f32, h: f32, r: f32, argb: u32) {
+        if self.0.is_null() || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let t = prof_start();
+        unsafe {
+            let mut b: *mut c_void = std::ptr::null_mut();
+            if raw::GdipCreateSolidFill(argb, &mut b) == 0 && !b.is_null() {
+                let path = Path::round(RectF { x, y, w, h }, r);
+                raw::GdipFillPath(self.0, b, path.0);
+                raw::GdipDeleteBrush(b);
+            }
+        }
+        prof_add(PROF_FILLROUND, t);
+    }
+
+    /// Ломаная/контур по float-точкам с круглыми концами и стыками (AA).
+    pub fn stroke_polyline_f(&self, pts: &[(f32, f32)], argb: u32, width: f32, closed: bool) {
+        if self.0.is_null() || pts.len() < 2 {
+            return;
+        }
+        let t = prof_start();
+        unsafe {
+            let mut p: *mut c_void = std::ptr::null_mut();
+            if raw::GdipCreatePath(0 /*FillModeAlternate*/, &mut p) != 0 || p.is_null() {
+                return;
+            }
+            for w in pts.windows(2) {
+                raw::GdipAddPathLine(p, w[0].0, w[0].1, w[1].0, w[1].1);
+            }
+            if closed {
+                let (a, b) = (pts[pts.len() - 1], pts[0]);
+                raw::GdipAddPathLine(p, a.0, a.1, b.0, b.1);
+                raw::GdipClosePathFigure(p);
+            }
+            let mut pen: *mut c_void = std::ptr::null_mut();
+            if raw::GdipCreatePen1(argb, width.max(0.5), 2 /*UnitPixel*/, &mut pen) == 0 && !pen.is_null() {
+                raw::GdipSetPenStartCap(pen, 2 /*LineCapRound*/);
+                raw::GdipSetPenEndCap(pen, 2);
+                raw::GdipSetPenLineJoin(pen, 2 /*LineJoinRound*/);
+                raw::GdipDrawPath(self.0, pen, p);
+                raw::GdipDeletePen(pen);
+            }
+            raw::GdipDeletePath(p);
+        }
+        prof_add(PROF_LINE, t);
     }
 
     pub fn text(&self, s: &str, font: &Font, r: Rect, argb: u32, flags: TextFlags) {

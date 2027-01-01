@@ -656,7 +656,7 @@ mod tests {
             w: 1457,
             h: 903,
         };
-        let base = VizDrive { spec: [0.0; 24], energy: 0.65, pulse: 0.8, t: 0.0, active: true };
+        let base = VizDrive { spec: [0.0; 24], energy: 0.65, pulse: 0.8, t: 0.0, active: true, ..VizDrive::default() };
         let frames = 24u32;
         let mut total_us = 0.0f64;
         let mut worst_us = 0.0f64;
@@ -718,7 +718,7 @@ mod tests {
                 g.fill_ellipse_f(pivot.0, pivot.1, 9.0, 9.0, 0xFF9AA3B8);
                 let geom = FxGeom { cx, cy, r_disc, pivot, ang, arm_len, arm_mid, tip, w, h };
                 let t = if skin.id == "photo" { 2.42 } else { 1.35 + i as f32 * 0.73 };
-                let drive = VizDrive { spec: [0.0; 24], energy: 0.72, pulse: 0.85, t, active: true };
+                let drive = VizDrive { spec: [0.0; 24], energy: 0.72, pulse: 0.85, t, active: true, ..VizDrive::default() };
                 paint(g, skin.id, &geom, &drive, 96);
                 let f_small = Font::new(12.0, true);
                 let f_id = Font::new(9.5, false);
@@ -743,7 +743,7 @@ mod tests {
             w: 220,
             h: 220,
         };
-        let drive = VizDrive { spec: [0.0; 24], energy: 0.6, pulse: 0.8, t: 1.234, active: true };
+        let drive = VizDrive { spec: [0.0; 24], energy: 0.6, pulse: 0.8, t: 1.234, active: true, ..VizDrive::default() };
         for skin in &draw::TONEARM_SKINS {
             let pixels = draw::render_argb(220, 220, |g| {
                 paint(g, skin.id, &geom, &drive, 96);
@@ -756,7 +756,7 @@ mod tests {
         });
         assert!(pixels.iter().any(|&px| px != 0));
         // На паузе (active=false, energy=0) не рисуем ничего.
-        let idle = VizDrive { spec: [0.0; 24], energy: 0.0, pulse: 0.0, t: 9.0, active: false };
+        let idle = VizDrive { spec: [0.0; 24], energy: 0.0, pulse: 0.0, t: 9.0, active: false, ..VizDrive::default() };
         for skin in &draw::TONEARM_SKINS {
             let pixels = draw::render_argb(220, 220, |g| {
                 paint(g, skin.id, &geom, &idle, 96);
