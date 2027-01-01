@@ -201,26 +201,29 @@ fn cmd_login(args: &[String]) -> Result<(), String> {
     let device_id = oauth::random_device_id();
     let code = oauth::request_device_code(&device_id, oauth::DEVICE_NAME)?;
     println!("Откройте страницу: {}", code.verification_url);
-    println!("И введите код: {}", code.user_code.to_uppercase());
+    println!("И введите код: {}", code.user_code);
     println!("Жду подтверждения входа… (Ctrl+C — отмена)");
     let deadline = Instant::now() + Duration::from_secs(code.expires_in.clamp(30, 3600) as u64);
-    let interval = Duration::from_secs(code.interval.clamp(1, 30) as u64);
+    let mut interval = Duration::from_secs(code.interval.clamp(1, 30) as u64);
     loop {
         if Instant::now() >= deadline {
             return Err("код истёк — запустите `ym_rs login` ещё раз".to_string());
         }
         std::thread::sleep(interval);
         match oauth::poll_token(&code.device_code)? {
-            Some(tok) => {
+            oauth::PollStatus::Token(tok) => {
                 let (uid, login) = api::account(&tok.access_token)?;
                 save_token(&tok.access_token)?;
                 println!("Токен сохранён: {login} (uid {uid})");
                 return Ok(());
             }
-            None => {
+            oauth::PollStatus::Pending => {
                 use std::io::Write;
                 print!(".");
                 let _ = std::io::stdout().flush();
+            }
+            oauth::PollStatus::SlowDown => {
+                interval = (interval + Duration::from_secs(5)).min(Duration::from_secs(30));
             }
         }
     }

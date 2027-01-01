@@ -111,9 +111,21 @@ pub fn parse_device_code(status: u32, text: &str) -> Result<DeviceCode, String> 
     })
 }
 
-/// Parses one `POST /token` answer. `Ok(None)` means the user has not
-/// confirmed the code yet; `Err` is a final failure with a Russian message.
-pub fn parse_poll_response(status: u32, text: &str) -> Result<Option<OAuthToken>, String> {
+/// Result of one `POST /token` poll.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PollStatus {
+    /// The user has not confirmed the code yet.
+    Pending,
+    /// Polling is too frequent: the caller must increase the interval by 5 s.
+    SlowDown,
+    /// The flow is complete.
+    Token(OAuthToken),
+}
+
+/// Parses one `POST /token` answer; `Err` is a final failure with a Russian
+/// message. `user_code` is never modified here — the display layer must show
+/// it exactly as the server sent it (Yandex sends it in lowercase).
+pub fn parse_poll_response(status: u32, text: &str) -> Result<PollStatus, String> {
     let j: Value = match serde_json::from_str(text) {
         Ok(v) => v,
         Err(_) => {
@@ -128,7 +140,7 @@ pub fn parse_poll_response(status: u32, text: &str) -> Result<Option<OAuthToken>
         if access_token.is_empty() {
             return Err("Яндекс OAuth: в ответе нет токена".to_string());
         }
-        return Ok(Some(OAuthToken {
+        return Ok(PollStatus::Token(OAuthToken {
             access_token,
             refresh_token: j.get("refresh_token").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             expires_in: j.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(0),
@@ -136,7 +148,8 @@ pub fn parse_poll_response(status: u32, text: &str) -> Result<Option<OAuthToken>
     }
     let err = j.get("error").and_then(|v| v.as_str()).unwrap_or("");
     match err {
-        "authorization_pending" | "slow_down" => Ok(None),
+        "authorization_pending" => Ok(PollStatus::Pending),
+        "slow_down" => Ok(PollStatus::SlowDown),
         "expired_token" => Err("Код истёк — нажмите «Войти» ещё раз".to_string()),
         "access_denied" => Err("Вход отменён в браузере".to_string()),
         "" => Err(json_error_text(status, text)),
@@ -159,7 +172,7 @@ pub fn request_device_code(device_id: &str, device_name: &str) -> Result<DeviceC
 }
 
 /// Step 2 (one poll): exchange the device code for a token.
-pub fn poll_token(device_code: &str) -> Result<Option<OAuthToken>, String> {
+pub fn poll_token(device_code: &str) -> Result<PollStatus, String> {
     let body = format!(
         "grant_type=device_code&code={}&client_id={}&client_secret={}",
         form_encode(device_code),
@@ -209,11 +222,13 @@ mod tests {
 
     #[test]
     fn parse_poll_response_handles_pending_success_and_errors() {
-        assert_eq!(parse_poll_response(400, r#"{"error":"authorization_pending"}"#).unwrap(), None);
-        assert_eq!(parse_poll_response(400, r#"{"error":"slow_down"}"#).unwrap(), None);
-        let tok = parse_poll_response(200, r#"{"access_token":"tok","refresh_token":"r","expires_in":100}"#)
-            .unwrap()
-            .unwrap();
+        assert_eq!(parse_poll_response(400, r#"{"error":"authorization_pending"}"#).unwrap(), PollStatus::Pending);
+        assert_eq!(parse_poll_response(400, r#"{"error":"slow_down"}"#).unwrap(), PollStatus::SlowDown);
+        let PollStatus::Token(tok) =
+            parse_poll_response(200, r#"{"access_token":"tok","refresh_token":"r","expires_in":100}"#).unwrap()
+        else {
+            panic!("expected token");
+        };
         assert_eq!(tok.access_token, "tok");
         assert_eq!(tok.refresh_token, "r");
         assert_eq!(tok.expires_in, 100);
@@ -221,6 +236,15 @@ mod tests {
         assert!(parse_poll_response(400, r#"{"error":"access_denied"}"#).unwrap_err().contains("отменён"));
         assert!(parse_poll_response(400, r#"{"error":"invalid_client"}"#).unwrap_err().contains("отклонил"));
         assert!(parse_poll_response(200, "not json").is_err());
+    }
+
+    #[test]
+    fn user_code_is_kept_verbatim() {
+        // Yandex returns the user code in lowercase; it must reach the UI
+        // unchanged, otherwise the confirmation page rejects it.
+        let body = r#"{"device_code":"dc","user_code":"qnaqy2og","expires_in":300,"interval":5,"verification_url":"https://ya.ru/device"}"#;
+        let dc = parse_device_code(200, body).unwrap();
+        assert_eq!(dc.user_code, "qnaqy2og");
     }
 
     /// Live check of the OAuth endpoint (run manually: `cargo test oauth -- --ignored`).
@@ -232,6 +256,6 @@ mod tests {
         assert!(!dc.user_code.is_empty());
         assert!(dc.interval >= 1);
         // The code is not confirmed → the first poll must report "pending".
-        assert_eq!(poll_token(&dc.device_code).unwrap(), None);
+        assert_eq!(poll_token(&dc.device_code).unwrap(), PollStatus::Pending);
     }
 }

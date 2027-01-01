@@ -608,6 +608,216 @@ pub fn unlike_track(token: &str, uid: &str, track_id: &str) -> Result<(), String
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Публичное чтение чужой библиотеки (без токена) и перенос в свой аккаунт
+// ---------------------------------------------------------------------------
+
+/// Ключ трека для лайков и операций с плейлистами (`id` + `albumId`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TrackKey {
+    pub id: String,
+    pub album_id: String,
+}
+
+fn val_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// GET без авторизации: публичные профили, лайки и плейлисты по ссылке.
+fn anon_get(url: &str) -> Result<Value, String> {
+    let headers = [
+        ("User-Agent", "Yandex-Music-API"),
+        ("X-Yandex-Music-Client", "YandexMusicDesktopAppWindows/6.0.0"),
+    ];
+    let resp = winhttp::get(url, &headers, 30000)?;
+    let text = String::from_utf8_lossy(&resp.body);
+    if resp.status != 200 {
+        let msg = error_message(&text).unwrap_or_else(|| text.chars().take(200).collect());
+        return Err(format!("HTTP {}: {}", resp.status, msg));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("JSON: {e}"))
+}
+
+fn track_key_from_short(v: &Value) -> Option<TrackKey> {
+    let id = str_of(v, "id");
+    if id.is_empty() {
+        return None;
+    }
+    let mut album_id = str_of(v, "albumId");
+    if album_id.is_empty() {
+        album_id = v
+            .pointer("/albums/0/id")
+            .map(val_str)
+            .unwrap_or_default();
+    }
+    Some(TrackKey { id, album_id })
+}
+
+fn playlist_track_keys(j: &Value) -> Result<Vec<TrackKey>, String> {
+    let tracks = j
+        .pointer("/result/tracks")
+        .and_then(|t| t.as_array())
+        .ok_or_else(|| "нет tracks".to_string())?;
+    let mut out = Vec::new();
+    for item in tracks {
+        // An item is either {"track": {...}} or (rare) the track object itself.
+        let t = item.get("track").unwrap_or(item);
+        if let Some(k) = track_key_from_short(t) {
+            out.push(k);
+        }
+    }
+    Ok(out)
+}
+
+/// Публичные плейлисты профиля по логину (без токена).
+pub fn public_playlists(login: &str) -> Result<Vec<Playlist>, String> {
+    let j = anon_get(&format!(
+        "{BASE}/users/{}/playlists/list",
+        percent_encode(login)
+    ))?;
+    let arr = j
+        .get("result")
+        .and_then(|r| r.as_array())
+        .ok_or_else(|| "нет result".to_string())?;
+    Ok(arr.iter().map(parse_playlist).collect())
+}
+
+/// Публичные лайки профиля по логину (без токена): id трека и albumId.
+pub fn public_likes(login: &str) -> Result<Vec<TrackKey>, String> {
+    let j = anon_get(&format!(
+        "{BASE}/users/{}/likes/tracks",
+        percent_encode(login)
+    ))?;
+    let arr = j
+        .pointer("/result/library/tracks")
+        .and_then(|t| t.as_array())
+        .ok_or_else(|| "нет library.tracks".to_string())?;
+    Ok(arr.iter().filter_map(track_key_from_short).collect())
+}
+
+/// Публичный плейлист по логину владельца и kind (без токена): (название, треки).
+pub fn public_playlist_tracks(owner_login: &str, kind: u64) -> Result<(String, Vec<TrackKey>), String> {
+    let j = anon_get(&format!(
+        "{BASE}/users/{}/playlists/{}",
+        percent_encode(owner_login),
+        kind
+    ))?;
+    let title = j
+        .pointer("/result/title")
+        .map(val_str)
+        .unwrap_or_default();
+    Ok((title, playlist_track_keys(&j)?))
+}
+
+/// Публичный плейлист по uuid (без токена): (название, треки).
+pub fn public_playlist_tracks_by_uuid(uuid: &str) -> Result<(String, Vec<TrackKey>), String> {
+    let j = anon_get(&format!("{BASE}/playlist/{}", percent_encode(uuid)))?;
+    let title = j
+        .pointer("/result/title")
+        .map(val_str)
+        .unwrap_or_default();
+    Ok((title, playlist_track_keys(&j)?))
+}
+
+/// Плейлист текущего аккаунта (с токеном): revision и пары (id, albumId) —
+/// чтобы дополнить уже существующий плейлист недостающими треками.
+pub fn my_playlist_revision_keys(
+    token: &str,
+    uid: &str,
+    kind: u64,
+) -> Result<(u64, Vec<TrackKey>), String> {
+    let j = request(token, &format!("{BASE}/users/{uid}/playlists/{kind}"))?;
+    let rev = j
+        .pointer("/result")
+        .map(|r| u64_of(r, "revision"))
+        .unwrap_or(0);
+    Ok((rev, playlist_track_keys(&j)?))
+}
+
+/// Добавить несколько треков в «Мне нравится» одним запросом.
+/// Формат как у MarshalX/yandex-music-api: повторяющиеся ключи `track-ids`.
+pub fn likes_add_multiple(token: &str, uid: &str, ids: &[String]) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut body = String::new();
+    for (i, id) in ids.iter().enumerate() {
+        if i > 0 {
+            body.push('&');
+        }
+        body.push_str("track-ids=");
+        body.push_str(&percent_encode(id));
+    }
+    post_form(
+        token,
+        &format!("{BASE}/users/{uid}/likes/tracks/add-multiple"),
+        &body,
+    )?;
+    Ok(())
+}
+
+/// Созданный плейлист: kind и revision нужны для последующего change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaylistEdit {
+    pub kind: u64,
+    pub revision: u64,
+}
+
+/// Создать пустой публичный плейлист; вернуть его kind и revision.
+pub fn create_playlist(token: &str, uid: &str, title: &str) -> Result<PlaylistEdit, String> {
+    let body = format!("title={}&visibility=public", percent_encode(title));
+    let j = post_form(token, &format!("{BASE}/users/{uid}/playlists/create"), &body)?;
+    let res = j
+        .get("result")
+        .ok_or_else(|| "нет result в ответе создания плейлиста".to_string())?;
+    let edit = PlaylistEdit {
+        kind: u64_of(res, "kind"),
+        revision: u64_of(res, "revision"),
+    };
+    if edit.kind == 0 {
+        return Err("Яндекс не вернул номер созданного плейлиста".to_string());
+    }
+    Ok(edit)
+}
+
+/// Вставить треки в плейлист на позицию `at` (JSON-diff API) и вернуть новую revision.
+/// Формат diff: `[{"op":"insert","at":N,"tracks":[{"id":"…","albumId":"…"}]}]`.
+pub fn playlist_insert_tracks(
+    token: &str,
+    uid: &str,
+    kind: u64,
+    revision: u64,
+    at: usize,
+    keys: &[TrackKey],
+) -> Result<u64, String> {
+    if keys.is_empty() {
+        return Ok(revision);
+    }
+    let tracks: Vec<Value> = keys
+        .iter()
+        .map(|k| serde_json::json!({ "id": k.id, "albumId": k.album_id }))
+        .collect();
+    let diff = serde_json::json!([{ "op": "insert", "at": at, "tracks": tracks }]).to_string();
+    let body = format!(
+        "kind={kind}&revision={revision}&diff={}",
+        percent_encode(&diff)
+    );
+    let j = post_form(
+        token,
+        &format!("{BASE}/users/{uid}/playlists/{kind}/change"),
+        &body,
+    )?;
+    let res = j
+        .get("result")
+        .ok_or_else(|| "нет result в ответе изменения плейлиста".to_string())?;
+    let rev = u64_of(res, "revision");
+    Ok(if rev == 0 { revision + 1 } else { rev })
+}
+
 fn fetch_tracks_chunk(token: &str, ids: &[String]) -> Result<Vec<Track>, String> {
     let url = format!("{BASE}/tracks?track-ids={}", ids.join(","));
     let j = request(token, &url)?;

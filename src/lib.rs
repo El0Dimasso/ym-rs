@@ -8,6 +8,7 @@ pub mod audio_out;
 pub mod discord_rpc;
 pub mod gui;
 pub mod image;
+pub mod importer;
 pub mod listen;
 pub mod mci;
 pub mod mfplay;

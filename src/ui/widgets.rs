@@ -354,13 +354,16 @@ pub const SOUND_TABS: [&str; 10] = [
     "Окружение",
     "Динамика",
 ];
+/// Высота карточки «Перенос музыки» (DIP): заголовок, поле со ссылкой и место под итог.
+pub const IMPORT_CARD_H: i32 = 236;
 /// Group headings shown above the Settings cards, in layout order.
-pub const SETTINGS_GROUP_HEADERS: [&str; 6] = [
+pub const SETTINGS_GROUP_HEADERS: [&str; 7] = [
     "ОФОРМЛЕНИЕ",
     "ЗВУК",
     "ОКНО И СИСТЕМА",
     "ХРАНИЛИЩЕ",
     "ИИ-ВОЛНА",
+    "ПЕРЕНОС МУЗЫКИ",
     "СТАТИСТИКА",
 ];
 
@@ -384,7 +387,7 @@ pub fn viz_delay_from_track_x(tr: Rect, x: i32) -> u16 {
 /// visualizer controls and the three AI-wave input frames.
 #[derive(Clone, Debug)]
 pub struct SettingsLayout {
-    pub headers: [Rect; 6],
+    pub headers: [Rect; 7],
     /// Карточка «Звук» под заголовком «ЗВУК».
     pub sound: Rect,
     pub mini: Rect,
@@ -415,6 +418,12 @@ pub struct SettingsLayout {
     pub discord_toggle: Rect,
     pub cache: Rect,
     pub ai: Rect,
+    /// Карточка «Перенос музыки» под заголовком «ПЕРЕНОС МУЗЫКИ».
+    pub import: Rect,
+    /// Поле для ссылки на библиотеку/плейлист в карточке импорта.
+    pub import_edit: Rect,
+    /// Кнопка «Перенести» в карточке импорта.
+    pub import_btn: Rect,
     /// Карточка «Обновления» под заголовком «СТАТИСТИКА».
     pub update: Rect,
     /// «Проверить обновления» в карточке обновлений.
@@ -436,7 +445,7 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
     let mut y = y0 - scroll;
     let pad = s(16, dpi);
     let hh = s(VIZ_HEADER_H, dpi);
-    let mut headers = [Rect::new(0, 0, 0, 0); 6];
+    let mut headers = [Rect::new(0, 0, 0, 0); 7];
 
     // 1. ОФОРМЛЕНИЕ: mini player size + three visualizer cards.
     headers[0] = Rect::new(x, y, w, hh);
@@ -570,9 +579,23 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
     ];
     y = ai.bottom();
 
-    // 6. СТАТИСТИКА: update card + year review + about line.
+    // 6. ПЕРЕНОС МУЗЫКИ: ссылка на библиотеку другого аккаунта.
     y += s(12, dpi);
     headers[5] = Rect::new(x, y, w, hh);
+    y += hh;
+    let import = Rect::new(x, y, w, s(IMPORT_CARD_H, dpi));
+    let imp_btn_w = s(170, dpi);
+    let imp_row_y = import.y + s(58, dpi);
+    let imp_row_h = s(30, dpi);
+    let import_btn = Rect::new(import.x + import.w - pad - imp_btn_w, imp_row_y, imp_btn_w, imp_row_h);
+    let imp_fx = import.x + pad;
+    let imp_fw = (import_btn.x - s(8, dpi) - imp_fx).max(s(80, dpi));
+    let import_edit = Rect::new(imp_fx, imp_row_y, imp_fw, imp_row_h);
+    y = import.bottom();
+
+    // 7. СТАТИСТИКА: update card + year review + about line.
+    y += s(12, dpi);
+    headers[6] = Rect::new(x, y, w, hh);
     y += hh;
     let update = Rect::new(x, y, w, s(66, dpi));
     let upd_btn_w = s(170, dpi);
@@ -613,6 +636,9 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
         discord_toggle,
         cache,
         ai,
+        import,
+        import_edit,
+        import_btn,
         update,
         update_btn,
         update_toggle,
@@ -884,6 +910,8 @@ pub enum Hit {
     SpViewPlay,
     SpViewShuffle,
     SpViewTrack(usize),
+    /// Кнопка «Перенести» в карточке «Перенос музыки».
+    ImportStart,
     /// Ползунок вертикальной полосы прокрутки контента.
     ScrollbarThumb,
 }
@@ -1424,7 +1452,7 @@ mod tests {
             let a = settings_area(c, dpi);
             let cards = [
                 l.mini, l.viz[0], l.viz[1], l.viz[2], l.viz_delay, l.tonearms, l.snow, l.sound, l.tray,
-                l.cache, l.ai, l.year, l.about,
+                l.cache, l.ai, l.import, l.year, l.about,
             ];
             for card in cards.iter().chain(l.headers.iter()) {
                 assert!(card.x >= c.x && card.right() <= c.right(), "card escapes content: {card:?}");
@@ -1432,11 +1460,11 @@ mod tests {
             }
             // Vertical order: header 0, mini, 3 visualizers, delay, tonearms,
             // header 1, sound, header 2, tray, header 3, cache, header 4, AI,
-            // header 5, year, about.
+            // header 5, import, header 6, year, about.
             let order = [
                 l.headers[0], l.mini, l.viz[0], l.viz[1], l.viz[2], l.viz_delay,
                 l.tonearms, l.snow, l.headers[1], l.sound, l.headers[2], l.tray, l.headers[3], l.cache,
-                l.headers[4], l.ai, l.headers[5], l.year, l.about,
+                l.headers[4], l.ai, l.headers[5], l.import, l.headers[6], l.year, l.about,
             ];
             for pair in order.windows(2) {
                 assert!(pair[0].bottom() <= pair[1].y, "settings blocks overlap: {:?} then {:?}", pair[0], pair[1]);
@@ -1455,6 +1483,12 @@ mod tests {
             assert!(scrolled.about.bottom() <= a.y + a.h, "about must be reachable by scrolling");
             let step = l.ai_edits[1].y - l.ai_edits[0].y;
             assert!(step > 0 && step == l.ai_edits[2].y - l.ai_edits[1].y);
+            assert_eq!(l.import.h, s(IMPORT_CARD_H, dpi));
+            assert!(l.import_edit.x >= l.import.x && l.import_edit.right() <= l.import_btn.x);
+            assert!(l.import_btn.right() <= l.import.right());
+            for field in [l.import_edit, l.import_btn] {
+                assert!(field.y >= l.import.y && field.bottom() <= l.import.bottom(), "import control escapes card: {field:?}");
+            }
             for e in l.ai_edits {
                 assert!(e.x >= l.ai.x && e.right() <= l.ai.right(), "edit escapes AI card: {e:?}");
                 assert!(e.y >= l.ai.y && e.bottom() <= l.ai.bottom(), "edit escapes AI card vertically: {e:?}");

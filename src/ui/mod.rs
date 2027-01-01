@@ -215,6 +215,8 @@ pub enum UiEvent {
     LoginDone { gen: u64, result: Result<login::LoginSuccess, String> },
     /// Self-updater: check result / download progress / download done.
     Update(crate::updater::UpdateEvent),
+    /// Перенос музыки из библиотеки/плейлиста по ссылке.
+    Import(crate::importer::ImportEvent),
     /// Ответ API с жанрами исполнителя (для «Карбона»): artist_id, genres (None — запрос не удался).
     RewardGenres { artist_id: String, genres: Option<Vec<String>> },
 }
@@ -802,6 +804,8 @@ pub enum TextFocus {
     Search,
     Ai(isize),
     SpotifyClient,
+    /// Поле со ссылкой на библиотеку в карточке «Перенос музыки».
+    Import,
 }
 
 pub struct App {
@@ -824,6 +828,11 @@ pub struct App {
     pub login: Option<login::LoginState>,
     pub login_gen: u64,
     pub login_cancel: Option<Arc<AtomicBool>>,
+    // Перенос музыки из библиотеки другого аккаунта по ссылке.
+    pub import_field: input::TextField,
+    pub import_ui: crate::importer::ImportUi,
+    pub import_gen: u64,
+    pub import_cancel: Option<Arc<AtomicBool>>,
     pub dump_state: Option<PathBuf>,
     pub exit_after_ms: Option<u64>,
     pub hits: widgets::Hits,
@@ -1595,6 +1604,8 @@ impl App {
     /// Drops every piece of profile data of the previous account before a
     /// different account is signed in (history and settings are kept).
     fn clear_account_data(&mut self) {
+        self.cancel_import();
+        self.import_ui = crate::importer::ImportUi::default();
         self.stop_playback();
         self.listen_track = None;
         self.listen_last_tick = None;
@@ -1683,6 +1694,95 @@ impl App {
         self.snapshot.liked_count = 0;
         self.snapshot.account = None;
         self.snapshot.last_view = store::LastView::Home;
+    }
+
+    /// Перенос лайков и публичных плейлистов из библиотеки другого аккаунта
+    /// в текущий. Запускается из карточки «Перенос музыки» (Настройки).
+    fn start_import(&mut self) {
+        if self.import_ui.busy {
+            return;
+        }
+        if crate::is_spotify_profile() {
+            self.import_ui.error = Some("Перенос работает в профиле Яндекс Музыки.".to_string());
+            self.import_ui.summary = None;
+            return;
+        }
+        if self.token.is_empty() || self.uid.is_empty() {
+            self.import_ui.error = Some("Сначала войдите в аккаунт — музыка перенесётся в него.".to_string());
+            self.import_ui.summary = None;
+            return;
+        }
+        let link = self.import_field.text.trim().to_string();
+        if link.is_empty() {
+            self.import_ui.error = Some("Вставьте ссылку на библиотеку или плейлист.".to_string());
+            self.import_ui.summary = None;
+            return;
+        }
+        let source = match crate::importer::parse_library_link(&link) {
+            Ok(s) => s,
+            Err(e) => {
+                self.import_ui.error = Some(e);
+                self.import_ui.summary = None;
+                return;
+            }
+        };
+        self.cancel_import();
+        self.import_ui.busy = true;
+        self.import_ui.progress = "Начинаю перенос…".to_string();
+        self.import_ui.summary = None;
+        self.import_ui.error = None;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.import_cancel = Some(cancel.clone());
+        crate::importer::spawn_import(
+            self.import_gen,
+            self.token.clone(),
+            self.uid.clone(),
+            source,
+            cancel,
+        );
+        self.blur_text_field();
+    }
+
+    fn cancel_import(&mut self) {
+        if let Some(c) = self.import_cancel.take() {
+            c.store(true, Ordering::SeqCst);
+        }
+        self.import_ui.busy = false;
+        self.import_gen = self.import_gen.wrapping_add(1);
+    }
+
+    fn handle_import_event(&mut self, ev: crate::importer::ImportEvent) {
+        match ev {
+            crate::importer::ImportEvent::Progress { gen, text } => {
+                if gen == self.import_gen {
+                    self.import_ui.progress = text;
+                }
+            }
+            crate::importer::ImportEvent::Done { gen, result } => {
+                if gen != self.import_gen {
+                    return;
+                }
+                self.import_cancel = None;
+                self.import_ui.busy = false;
+                match result {
+                    Ok(summary) => {
+                        self.import_ui.error = None;
+                        let changed = summary.liked_added > 0
+                            || summary.playlists.iter().any(|p| p.added > 0);
+                        self.import_ui.summary = Some(summary);
+                        if changed {
+                            let uid = self.uid.clone();
+                            self.reload_liked();
+                            self.tx_net.submit(net::NetCmd::RefreshPlaylists { uid });
+                        }
+                    }
+                    Err(e) => {
+                        self.import_ui.summary = None;
+                        self.import_ui.error = Some(e);
+                    }
+                }
+            }
+        }
     }
 
     fn finish_login(&mut self, ok: login::LoginSuccess) {
@@ -2011,6 +2111,7 @@ impl App {
             H::SettingsYearReview => self.open_year_review(),
             H::YearShare => self.make_postcard(),
             H::SettingsLogin => self.open_login(),
+            H::ImportStart => self.start_import(),
             H::UpdateCheck => self.update_check_manual(),
             H::SettingsUpdateToggle => self.update_toggle_auto(),
             H::UpdateInstall => self.update_start_download(),
@@ -3049,6 +3150,10 @@ impl App {
             TextFocus::SpotifyClient if self.view == View::Home && crate::is_spotify_profile() => {
                 self.sp_client_rect
             }
+            TextFocus::Import if self.view == View::Settings => {
+                let lay = widgets::settings_layout(l.content, self.dpi, self.scroll_px());
+                Some(lay.import_edit)
+            }
             _ => None,
         }
     }
@@ -3083,6 +3188,13 @@ impl App {
                 self.spotify_client_field.insert(&ch.to_string());
                 self.settings.spotify_client_id = self.spotify_client_field.text.trim().to_string();
                 self.settings_dirty = Some(Instant::now());
+                self.text_edited_at = Some(Instant::now());
+                self.text_caret_on = true;
+                true
+            }
+            TextFocus::Import => {
+                self.import_field.insert(&ch.to_string());
+                self.import_ui.error = None;
                 self.text_edited_at = Some(Instant::now());
                 self.text_caret_on = true;
                 true
@@ -3219,6 +3331,36 @@ impl App {
                         }
                     }
                     FieldEdit::Submit | FieldEdit::Escape => self.blur_text_field(),
+                }
+                true
+            }
+            TextFocus::Import => {
+                let (handled, edit) = apply_field_key(&mut self.import_field, vk, ctrl, shift);
+                if !handled {
+                    return false;
+                }
+                self.text_edited_at = Some(Instant::now());
+                self.text_caret_on = true;
+                match edit {
+                    FieldEdit::None => {}
+                    FieldEdit::TextChanged | FieldEdit::Cut | FieldEdit::Paste => {
+                        if edit == FieldEdit::Cut {
+                            let s = self.import_field.selected().to_string();
+                            input::clipboard_set(&s);
+                            self.import_field.insert("");
+                        } else if edit == FieldEdit::Paste {
+                            if let Some(s) = input::clipboard_get() {
+                                self.import_field.insert(&s);
+                            }
+                        }
+                        self.import_ui.error = None;
+                    }
+                    FieldEdit::Copy => {
+                        let s = self.import_field.selected().to_string();
+                        input::clipboard_set(&s);
+                    }
+                    FieldEdit::Submit => self.start_import(),
+                    FieldEdit::Escape => self.blur_text_field(),
                 }
                 true
             }
@@ -5659,6 +5801,10 @@ impl App {
             }
             UiEvent::Update(ue) => {
                 self.handle_update_event(ue);
+                EventDirty::Full
+            }
+            UiEvent::Import(ie) => {
+                self.handle_import_event(ie);
                 EventDirty::Full
             }
             UiEvent::RewardGenres { artist_id, genres } => {
@@ -8924,6 +9070,14 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                                     return;
                                 }
                             }
+                            if lay.import_edit.contains(x, y) {
+                                app.focus_text_field(TextFocus::Import);
+                                app.import_field.caret = app.import_field.text.len();
+                                app.import_field.anchor = None;
+                                field_inv = Some(l.content);
+                                handled = true;
+                                return;
+                            }
                         }
                         if app.view == View::Home && crate::is_spotify_profile() {
                             if let Some(r) = app.sp_client_rect {
@@ -10062,6 +10216,10 @@ pub fn run(token: &str) -> Result<(), String> {
         login,
         login_gen: 0,
         login_cancel: None,
+        import_field: input::TextField::default(),
+        import_ui: crate::importer::ImportUi::default(),
+        import_gen: 0,
+        import_cancel: None,
         dump_state: dump_state.clone(),
         exit_after_ms,
         hits: widgets::Hits::default(),

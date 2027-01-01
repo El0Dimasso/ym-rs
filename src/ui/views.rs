@@ -5934,6 +5934,55 @@ fn paint_settings(app: &mut App, g: &G, c: Rect, dpi: u32) {
     g.text(&hint, &f_text, Rect::new(ac.x + pad, ac.y + s(160, dpi), ac.w - pad * 2, s(18, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
     }
 
+    // 4a. ПЕРЕНОС МУЗЫКИ: ссылка на библиотеку/плейлист другого аккаунта.
+    let ic = lay.import;
+    if onscreen(ic) {
+        g.fill_round(ic, s(12, dpi) as f32, theme::CARD);
+        g.text("Перенос музыки", &f_title, Rect::new(ic.x + pad, ic.y + s(8, dpi), ic.w - pad * 2, s(22, dpi)), theme::TEXT, TextFlags::LEFT | TextFlags::VCENTER);
+        g.text("Ссылка на библиотеку или плейлист Яндекс Музыки — лайки и треки добавятся в текущий аккаунт.", &f_text, Rect::new(ic.x + pad, ic.y + s(32, dpi), ic.w - pad * 2, s(16, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+        let f_imp = Font::new(sf(13, dpi), false);
+        input::paint_field(
+            g,
+            lay.import_edit,
+            &app.import_field,
+            &f_imp,
+            &input::FieldLook {
+                placeholder: "https://music.yandex.ru/users/логин/playlists",
+                secret: false,
+                focused: app.text_focus == TextFocus::Import,
+                radius: s(6, dpi) as f32,
+                caret_visible: app.caret_on(),
+                pad: s(8, dpi),
+                dpi,
+            },
+        );
+        let busy = app.import_ui.busy;
+        if busy {
+            let r = lay.import_btn;
+            g.fill_round(r, s(8, dpi) as f32, theme::mix(theme::CARD, theme::CARD_HOVER, 0.5));
+            g.text("Переношу…", &f_text, r, theme::TEXT_DIM, TextFlags::CENTER | TextFlags::VCENTER);
+        } else {
+            button_clipped(app, g, lay.import_btn, "Перенести", None, Hit::ImportStart, true, dpi, area);
+        }
+        let body = Rect::new(ic.x + pad, ic.y + s(96, dpi), ic.w - pad * 2, s(124, dpi));
+        if let Some(err) = &app.import_ui.error {
+            g.text(err, &f_text, body, theme::ERROR, TextFlags::LEFT | TextFlags::WRAP);
+        } else if busy {
+            let msg = if app.import_ui.progress.is_empty() { "Переношу…" } else { app.import_ui.progress.as_str() };
+            g.text(msg, &f_text, Rect::new(body.x, body.y, body.w, s(40, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::WRAP);
+            g.text("Не закрывайте окно, пока перенос не закончится.", &f_text, Rect::new(body.x, body.y + s(44, dpi), body.w, s(20, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+        } else if let Some(sum) = &app.import_ui.summary {
+            let txt = crate::importer::format_summary(sum);
+            g.text(&txt, &f_text, body, theme::TEXT, TextFlags::LEFT | TextFlags::WRAP);
+        } else if crate::is_spotify_profile() {
+            g.text("Перенос доступен только в профиле Яндекс Музыки.", &f_text, body, theme::TEXT_DIM, TextFlags::LEFT | TextFlags::WRAP);
+        } else if app.token.is_empty() {
+            g.text("Сначала войдите в аккаунт (кнопка «Аккаунт» ниже) — перенос идёт в текущий аккаунт.", &f_text, body, theme::TEXT_DIM, TextFlags::LEFT | TextFlags::WRAP);
+        } else {
+            g.text("Ссылки: music.yandex.ru/users/логин, …/users/логин/playlists — вся библиотека, …/playlists/id — один плейлист. Повторный перенос не создаёт дублей.", &f_text, body, theme::TEXT_DIM, TextFlags::LEFT | TextFlags::WRAP);
+        }
+    }
+
     // 5a. СТАТИСТИКА: карточка «Обновления» (как в Riff: логотип, версия, кнопка).
     let uc = lay.update;
     if onscreen(uc) {

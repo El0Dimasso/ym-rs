@@ -132,7 +132,7 @@ pub fn spawn_login(gen: u64, cancelled: Arc<AtomicBool>) {
             }
             post_event(UiEvent::LoginCode { gen, result: Ok(code.clone()) });
 
-            let interval = code.interval.max(1);
+            let mut interval = code.interval.max(1);
             let lifetime = if code.expires_in == 0 { 300 } else { code.expires_in };
             let deadline = Instant::now() + Duration::from_secs(lifetime);
             loop {
@@ -154,7 +154,7 @@ pub fn spawn_login(gen: u64, cancelled: Arc<AtomicBool>) {
                     return;
                 }
                 match oauth::poll_token(&code.device_code) {
-                    Ok(Some(tok)) => {
+                    Ok(oauth::PollStatus::Token(tok)) => {
                         if cancelled.load(Ordering::SeqCst) {
                             return;
                         }
@@ -170,7 +170,12 @@ pub fn spawn_login(gen: u64, cancelled: Arc<AtomicBool>) {
                         post_event(UiEvent::LoginDone { gen, result });
                         return;
                     }
-                    Ok(None) => continue,
+                    Ok(oauth::PollStatus::Pending) => continue,
+                    Ok(oauth::PollStatus::SlowDown) => {
+                        // OAuth spec: on `slow_down` add 5 seconds to the interval.
+                        interval = (interval + 5).min(30);
+                        continue;
+                    }
                     Err(e) => {
                         post_event(UiEvent::LoginDone { gen, result: Err(e) });
                         return;
