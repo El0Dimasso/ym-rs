@@ -161,6 +161,8 @@ pub struct Settings {
     /// id (seed.id) закреплённых «Радио по треку».
     pub pinned_radios: Vec<String>,
     pub close_to_tray: bool,
+    /// Показывать мини-плеер автоматически при сворачивании или уходе в трей.
+    pub mini_auto_on_minimize: bool,
     pub cache_limit_mb: u64,
     /// Shows what is playing in Discord Rich Presence.
     pub discord_rpc: bool,
@@ -200,6 +202,7 @@ impl Default for Settings {
             pinned_mixes: Vec::new(),
             pinned_radios: Vec::new(),
             close_to_tray: true,
+            mini_auto_on_minimize: true,
             cache_limit_mb: 3072,
             discord_rpc: true,
             tonearm_skin: "chrome".to_string(),
@@ -445,6 +448,7 @@ pub fn settings_to_json(s: &Settings) -> Value {
         "pinned_mixes": s.pinned_mixes,
         "pinned_radios": s.pinned_radios,
         "close_to_tray": s.close_to_tray,
+        "mini_auto_on_minimize": s.mini_auto_on_minimize,
         "cache_limit_mb": s.cache_limit_mb,
         "discord_rpc": s.discord_rpc,
         "tonearm_skin": s.tonearm_skin,
@@ -597,6 +601,10 @@ pub fn settings_from_json(v: &Value) -> Settings {
             .get("close_to_tray")
             .and_then(|b| b.as_bool())
             .unwrap_or(d.close_to_tray),
+        mini_auto_on_minimize: v
+            .get("mini_auto_on_minimize")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(d.mini_auto_on_minimize),
         cache_limit_mb: v
             .get("cache_limit_mb")
             .and_then(|x| x.as_u64())
@@ -1017,6 +1025,7 @@ mod tests {
             spotify_client_id: "client-123".into(),
             pinned_spotify: vec!["sp1".into(), "sp2".into()],
             close_to_tray: false,
+            mini_auto_on_minimize: false,
             cache_limit_mb: 2048,
             discord_rpc: false,
             tonearm_skin: "photo".into(),
@@ -1078,6 +1087,21 @@ mod tests {
         let photo = Settings { tonearm_skin: "photo".into(), ..Settings::default() };
         assert_eq!(settings_to_json(&photo)["tonearm_skin"], "photo");
         assert_eq!(settings_from_json(&settings_to_json(&photo)).tonearm_skin, "photo");
+    }
+
+    #[test] fn mini_auto_on_minimize_defaults_and_roundtrip() {
+        assert!(Settings::default().mini_auto_on_minimize);
+        // Старые settings.json без ключа читаются с дефолтом true.
+        let old = settings_from_json(&json!({"close_to_tray": true, "cache_limit_mb": 3072}));
+        assert!(old.mini_auto_on_minimize);
+        let garbage = settings_from_json(&json!({"mini_auto_on_minimize": "no"}));
+        assert!(garbage.mini_auto_on_minimize);
+        for value in [false, true] {
+            let s = Settings { mini_auto_on_minimize: value, ..Settings::default() };
+            let v = settings_to_json(&s);
+            assert_eq!(v["mini_auto_on_minimize"], value);
+            assert_eq!(settings_from_json(&v).mini_auto_on_minimize, value);
+        }
     }
 
     #[test] fn sidebar_and_pinned_defaults_and_roundtrip() {

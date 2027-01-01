@@ -1420,6 +1420,11 @@ pub fn background_needed(visible: bool, iconic: bool, mini_open: bool) -> bool {
     main_is_hidden(visible, iconic) && !mini_open
 }
 
+/// Всплывать ли мини-плееру автоматически при сворачивании или уходе в трей.
+pub(crate) fn auto_show_mini(mini_open: bool, auto_on_minimize: bool) -> bool {
+    !mini_open && auto_on_minimize
+}
+
 impl App {
     /// Number of rows in the current list view.
     pub fn rows_count(&self) -> usize {
@@ -2107,6 +2112,7 @@ impl App {
             H::SettingsLimit(mb) => self.settings_set_limit(mb as u64),
             H::SettingsTrayToggle => self.settings_toggle_tray(),
             H::SettingsDiscordToggle => self.settings_toggle_discord(),
+            H::SettingsMiniAutoToggle => self.settings_toggle_mini_auto(),
             H::SettingsSnowToggle => self.toggle_snow(),
             H::SettingsAiToggle => self.settings_toggle_ai(),
             H::SettingsYearReview => self.open_year_review(),
@@ -3431,6 +3437,15 @@ impl App {
     pub fn settings_toggle_tray(&mut self) {
         self.settings.close_to_tray = !self.settings.close_to_tray;
         let _ = store::save_settings(&self.settings);
+    }
+
+    /// Flips mini-player-on-minimize and saves; hides an auto-shown mini player.
+    pub fn settings_toggle_mini_auto(&mut self) {
+        self.settings.mini_auto_on_minimize = !self.settings.mini_auto_on_minimize;
+        let _ = store::save_settings(&self.settings);
+        if !self.settings.mini_auto_on_minimize && self.mini_open && self.mini_auto {
+            self.hide_mini();
+        }
     }
 
     /// Flips Discord Rich Presence, saves settings and updates the status at once.
@@ -7766,7 +7781,8 @@ const TPM_BOTTOMALIGN: u32 = 0x0020;
 const MF_STRING: u32 = 0x0000;
 const MF_GRAYED: u32 = 0x0001;
 const MF_DISABLED: u32 = 0x0002;
-#[allow(dead_code)]
+const MF_CHECKED: u32 = 0x0008;
+const MF_UNCHECKED: u32 = 0x0000;
 const MF_SEPARATOR: u32 = 0x0800;
 const CF_UNICODETEXT: u32 = 13;
 const GMEM_MOVEABLE: u32 = 0x0002;
@@ -8630,10 +8646,28 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     if menu.is_null() {
         return;
     }
-    for (i, s) in ["Открыть", "Играть / Пауза", "Следующий", "Предыдущий", "Выход"].iter().enumerate() {
+    let mini_auto = APP.with(|a| {
+        a.try_borrow()
+            .ok()
+            .and_then(|o| o.as_ref().map(|app| app.settings.mini_auto_on_minimize))
+            .unwrap_or(true)
+    });
+    let items: [&str; 4] = ["Открыть", "Играть / Пауза", "Следующий", "Предыдущий"];
+    for (i, s) in items.iter().enumerate() {
         let w = wide(s);
         AppendMenuW(menu, MF_STRING, i + 1, w.as_ptr());
     }
+    AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+    let w = wide("Мини-плеер при сворачивании");
+    AppendMenuW(
+        menu,
+        MF_STRING | if mini_auto { MF_CHECKED } else { MF_UNCHECKED },
+        5,
+        w.as_ptr(),
+    );
+    AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
+    let w = wide("Выход");
+    AppendMenuW(menu, MF_STRING, 6, w.as_ptr());
     let mut pt = POINT::default();
     GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd);
@@ -8656,7 +8690,12 @@ unsafe fn show_tray_menu(hwnd: HWND) {
                 app.prev_track();
             }
         }),
-        5 => {
+        5 => APP.with(|a| {
+            if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
+                app.settings_toggle_mini_auto();
+            }
+        }),
+        6 => {
             DestroyWindow(hwnd);
         }
         _ => {}
@@ -8786,7 +8825,7 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                 if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
                     if w == 0 && h == 0 {
                         // Main window minimized: pop up the compact vinyl player.
-                        show_mini = !app.mini_open;
+                        show_mini = auto_show_mini(app.mini_open, app.settings.mini_auto_on_minimize);
                     } else if w > 0 && h > 0 {
                         app.width = w;
                         app.height = h;
@@ -9881,7 +9920,7 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                         APP.with(|a| {
                             if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
                                 app.hidden_to_tray = true;
-                                show_mini = !app.mini_open;
+                                show_mini = auto_show_mini(app.mini_open, app.settings.mini_auto_on_minimize);
                                 app.update_background_state(hwnd);
                             }
                         });
@@ -9934,7 +9973,7 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
                     if app.settings.close_to_tray && app.tray_added {
                         app.hidden_to_tray = true;
                         to_tray = true;
-                        show_mini = !app.mini_open;
+                        show_mini = auto_show_mini(app.mini_open, app.settings.mini_auto_on_minimize);
                     }
                 }
             });
@@ -11344,6 +11383,14 @@ mod tests {
             );
             assert_eq!(main_is_hidden(visible, iconic), !visible || iconic);
         }
+    }
+
+    #[test]
+    fn auto_show_mini_respects_setting_and_open_state() {
+        assert!(auto_show_mini(false, true));
+        assert!(!auto_show_mini(false, false));
+        assert!(!auto_show_mini(true, true));
+        assert!(!auto_show_mini(true, false));
     }
 
     #[test]

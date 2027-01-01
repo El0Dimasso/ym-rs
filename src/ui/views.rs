@@ -5693,8 +5693,22 @@ fn paint_settings(app: &mut App, g: &G, c: Rect, dpi: u32) {
     let line_h = s(4, dpi).max(2);
     if onscreen(mc) {
     g.fill_round(mc, s(12, dpi) as f32, theme::CARD);
-    g.text("Мини-плеер", &f_title, Rect::new(mc.x + pad, mc.y + s(8, dpi), mc.w - pad * 2, s(22, dpi)), theme::TEXT, TextFlags::LEFT | TextFlags::VCENTER);
-    g.text("Размер окна. Наведите на ползунок — мини-плеер покажет себя в этом размере.", &f_text, Rect::new(mc.x + pad, mc.y + s(30, dpi), mc.w - pad * 2, s(16, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+    // Заголовок — ширина с запасом под кнопку справа.
+    let title_w = (mc.w - pad * 2 - s(224, dpi)).max(0);
+    g.text("Мини-плеер", &f_title, Rect::new(mc.x + pad, mc.y + s(8, dpi), title_w, s(22, dpi)), theme::TEXT, TextFlags::LEFT | TextFlags::VCENTER);
+    let on = app.settings.mini_auto_on_minimize;
+    button_clipped(
+        app,
+        g,
+        lay.mini_toggle,
+        if on { "При сворачивании: вкл" } else { "При сворачивании: выкл" },
+        None,
+        Hit::SettingsMiniAutoToggle,
+        on,
+        dpi,
+        area,
+    );
+    g.text("Размер окна. Наведите на ползунок — мини-плеер покажет себя в этом размере.", &f_text, Rect::new(mc.x + pad, mc.y + s(38, dpi), mc.w - pad * 2, s(16, dpi)), theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
     let tr = lay.mini_track;
     let span = (widgets::MINI_SIZE_MAX - widgets::MINI_SIZE_MIN) as f32;
     let frac = ((app.settings.mini_size.saturating_sub(widgets::MINI_SIZE_MIN)) as f32 / span).clamp(0.0, 1.0);
@@ -5711,7 +5725,7 @@ fn paint_settings(app: &mut App, g: &G, c: Rect, dpi: u32) {
     g.fill_ellipse(Rect::new(hx - hr, cy - hr, hr * 2, hr * 2), theme::mix(theme::ACCENT, theme::ACCENT_HOVER, amt));
     let l96 = widgets::mini_layout(96, app.settings.mini_size);
     let val = format!("{} × {}", l96.w, l96.h);
-    g.text(&val, &f_text, Rect::new(mc.x + mc.w - pad - s(88, dpi), mc.y + s(52, dpi), s(88, dpi), s(32, dpi)), theme::TEXT, TextFlags::RIGHT | TextFlags::VCENTER);
+    g.text(&val, &f_text, Rect::new(mc.x + mc.w - pad - s(88, dpi), mc.y + s(86, dpi), s(88, dpi), s(32, dpi)), theme::TEXT, TextFlags::RIGHT | TextFlags::VCENTER);
     add_hit(app, tr, area, Hit::MiniSizeSlider);
     }
 

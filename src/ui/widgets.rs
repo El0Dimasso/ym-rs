@@ -391,6 +391,8 @@ pub struct SettingsLayout {
     /// Карточка «Звук» под заголовком «ЗВУК».
     pub sound: Rect,
     pub mini: Rect,
+    /// Кнопка «При сворачивании: вкл/выкл» в карточке мини-плеера.
+    pub mini_toggle: Rect,
     /// Дорожка ползунка размера мини-плеера.
     pub mini_track: Rect,
     /// Three visualizer cards: mini, player, bar.
@@ -450,10 +452,16 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
     // 1. ОФОРМЛЕНИЕ: mini player size + three visualizer cards.
     headers[0] = Rect::new(x, y, w, hh);
     y += hh;
-    let mini = Rect::new(x, y, w, s(96, dpi));
+    let mini = Rect::new(x, y, w, s(132, dpi));
+    let mini_toggle = Rect::new(
+        mini.right() - pad - s(208, dpi),
+        mini.y + s(6, dpi),
+        s(208, dpi),
+        s(30, dpi),
+    );
     let mini_track = Rect::new(
         mini.x + pad,
-        mini.y + s(52, dpi),
+        mini.y + s(86, dpi),
         (mini.w - 2 * pad - s(96, dpi)).max(0),
         s(32, dpi),
     );
@@ -621,6 +629,7 @@ pub fn settings_layout(c: Rect, dpi: u32, scroll: i32) -> SettingsLayout {
         headers,
         sound,
         mini,
+        mini_toggle,
         mini_track,
         viz,
         viz_styles,
@@ -838,6 +847,7 @@ pub enum Hit {
     SettingsLimit(u32),
     SettingsTrayToggle,
     SettingsDiscordToggle,
+    SettingsMiniAutoToggle,
     SettingsSnowToggle,
     SettingsAiToggle,
     /// Вкладка карточки «Звук» (0..9).
@@ -1475,6 +1485,17 @@ mod tests {
             assert!(l.snow_toggle.y >= l.snow.y && l.snow_toggle.bottom() <= l.snow.bottom());
             assert_eq!(l.sound.h, s(SOUND_CARD_H, dpi));
             assert_eq!(l.viz[0].h, s(VIZ_CARD_H, dpi));
+            assert_eq!(l.mini.h, s(132, dpi));
+            assert!(l.mini_toggle.x >= l.mini.x && l.mini_toggle.right() <= l.mini.right(), "mini toggle escapes card: {:?}", l.mini_toggle);
+            assert!(l.mini_toggle.y >= l.mini.y && l.mini_toggle.bottom() <= l.mini.bottom());
+            assert!(
+                l.mini_toggle.bottom() <= l.mini_track.y
+                    || l.mini_toggle.right() <= l.mini_track.x
+                    || l.mini_track.right() <= l.mini_toggle.x,
+                "mini toggle overlaps slider: {:?} {:?}",
+                l.mini_toggle,
+                l.mini_track
+            );
             assert!(l.mini_track.x >= l.mini.x && l.mini_track.right() <= l.mini.right());
             assert!(l.mini_track.y >= l.mini.y && l.mini_track.bottom() <= l.mini.bottom());
             // Все карточки достижимы прокруткой (на 1180×760 появляется скролл).
