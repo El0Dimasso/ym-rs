@@ -1,6 +1,6 @@
 ﻿[package]
 name = "ym_rs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Неофициальный десктопный клиент Яндекс Музыки на Rust + GDI+"
 license = "MIT"
