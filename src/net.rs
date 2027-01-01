@@ -1,9 +1,15 @@
 //! Network worker pool and typed commands/events.
 
 use crate::api;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+
+/// Сквозной счётчик эпох: у каждого нового пула своя эпоха, поэтому
+/// запоздавшие ответы старого пула (например, после смены аккаунта) не
+/// совпадают с `profile_epoch` и отбрасываются.
+static NEXT_POOL_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 pub type Sink<T> = Arc<dyn Fn(T) + Send + Sync>;
 
@@ -58,7 +64,9 @@ pub enum NetCmd {
     RefreshAccount,
     RefreshPlaylists { uid: String },
     LoadPlaylist { owner_uid: String, kind: u64, gen: u64 },
-    LikedIds { uid: String, reload_view: bool },
+    /// `sync = true` — тихая фоновая сверка лайков: её ошибки не переводят
+    /// приложение в офлайн, а лишь откладывают следующую попытку.
+    LikedIds { uid: String, reload_view: bool, sync: bool, seq: u64 },
     TracksByIds { ids: Vec<String> },
     ToggleLike { uid: String, track: api::Track, on: bool },
     WaveBatch { station: String, queue_id: String, batch_id: Option<String>, gen: u64 },
@@ -90,7 +98,7 @@ pub enum NetEvent {
     Account(Result<(String, String), String>),
     Playlists(Result<Vec<api::Playlist>, String>),
     PlaylistTracks { owner_uid: String, kind: u64, gen: u64, result: Result<Vec<api::Track>, String> },
-    LikedIds { result: Result<Vec<String>, String>, reload_view: bool },
+    LikedIds { result: Result<Vec<String>, String>, reload_view: bool, sync: bool, seq: u64 },
     Tracks { ids: Vec<String>, result: Result<Vec<api::Track>, String> },
     LikeToggled { track_id: String, on: bool, result: Result<(), String> },
     WaveBatch { station: String, queue_id: String, gen: u64, batch_id_sent: Option<String>, result: Result<api::WaveBatch, String> },
@@ -130,7 +138,12 @@ fn offline_event(cmd: &NetCmd) -> NetEvent {
             gen: *gen,
             result: offline_res(),
         },
-        NetCmd::LikedIds { reload_view, .. } => NetEvent::LikedIds { result: offline_res(), reload_view: *reload_view },
+        NetCmd::LikedIds { reload_view, sync, seq, .. } => NetEvent::LikedIds {
+            result: offline_res(),
+            reload_view: *reload_view,
+            sync: *sync,
+            seq: *seq,
+        },
         NetCmd::TracksByIds { ids } => NetEvent::Tracks { ids: ids.clone(), result: offline_res() },
         NetCmd::ToggleLike { track, on, .. } => NetEvent::LikeToggled {
             track_id: track.id.clone(),
@@ -187,9 +200,11 @@ pub fn execute(token: &str, cmd: &NetCmd) -> Vec<NetEvent> {
             gen: *gen,
             result: api::playlist_tracks(token, owner_uid, *kind),
         }],
-        NetCmd::LikedIds { uid, reload_view } => vec![NetEvent::LikedIds {
+        NetCmd::LikedIds { uid, reload_view, sync, seq } => vec![NetEvent::LikedIds {
             result: api::liked_ids(token, uid),
             reload_view: *reload_view,
+            sync: *sync,
+            seq: *seq,
         }],
         NetCmd::TracksByIds { ids } => vec![NetEvent::Tracks {
             ids: ids.clone(),
@@ -346,7 +361,7 @@ impl Drop for EpochPool {
 pub fn start_epoch(token: String, sink: Sink<(u64, NetEvent)>) -> EpochPool {
     let (tx, rx) = channel::<(u64, NetCmd)>();
     let rx = Arc::new(Mutex::new(rx));
-    let epoch = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let epoch = Arc::new(AtomicU64::new(NEXT_POOL_EPOCH.fetch_add(1, Ordering::SeqCst)));
     let mut handles = Vec::new();
     for _ in 0..2 {
         let rx = rx.clone();

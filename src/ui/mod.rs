@@ -50,6 +50,15 @@ pub const TIMER_EXIT: usize = 2;
 pub const TIMER_ANIM: usize = 3;
 /// Интервал анимационного таймера, мс.
 const ANIM_MS: u32 = 16;
+/// Как часто фоновая сверка обновляет «Мне нравится» с сервером, мс.
+pub const LIKES_SYNC_INTERVAL_MS: u64 = 10_000;
+/// Пауза после неудачной фоновой сверки лайков, мс (в офлайн её тихо ждём).
+pub const LIKES_SYNC_RETRY_MS: u64 = 15_000;
+/// Сколько после локального лайка не применяем ответ фоновой сверки: запрос
+/// сверки мог уйти на сервер раньше, чем ToggleLike.
+pub const LIKES_SYNC_SETTLE_MS: u128 = 3_000;
+/// Минимальный промежуток между принудительными сверками по клику/активации, мс.
+pub const LIKES_SYNC_KICK_MS: u64 = 1_500;
 pub const MUTEX_NAME: &str = "Local\\ym-rs-gui-single";
 
 /// Вкладки «Коллекции»: обзор, лайкнутые треки, альбомы, исполнители.
@@ -855,6 +864,19 @@ pub struct App {
     pub liked: HashSet<String>,
     pub liked_tracks: HashMap<String, api::Track>,
     pub liked_loaded: bool,
+    /// Фоновая сверка «Мне нравится» с сервером: одна в пути, раз в
+    /// `LIKES_SYNC_INTERVAL_MS`, ошибки тихие (с паузой `LIKES_SYNC_RETRY_MS`).
+    pub likes_sync_inflight: bool,
+    pub likes_sync_last_ms: u64,
+    pub likes_sync_retry_at_ms: u64,
+    /// Сколько `ToggleLike` сейчас в пути (сверка ждёт их завершения).
+    pub likes_toggle_pending: u32,
+    /// Когда последний раз лайк/анлайк менялся локально (защита от гонки со сверкой).
+    pub likes_toggled_at: Option<Instant>,
+    /// Порядковый номер запросов `LikedIds` и номер последнего применённого:
+    /// ответы, пришедшие не по порядку, не перезаписывают более свежие данные.
+    pub likes_seq: u64,
+    pub likes_applied_seq: u64,
     pub rows: Vec<api::Track>,
     pub rows_gen: u64,
     pub rows_source: Option<View>,
@@ -1817,7 +1839,14 @@ impl App {
                 Arc::new(|(epoch, ev): (u64, net::NetEvent)| post_event(UiEvent::Net { epoch, ev })),
             ),
         );
-        self.profile_epoch = 0;
+        // У нового пула своя уникальная эпоха: запоздавшие ответы старого
+        // пула (со старым аккаунтом) не пройдут проверку epoch в handle_event.
+        self.profile_epoch = self.tx_net.epoch();
+        self.likes_sync_inflight = false;
+        self.likes_sync_last_ms = 0;
+        self.likes_sync_retry_at_ms = 0;
+        self.likes_toggle_pending = 0;
+        self.likes_toggled_at = None;
         let _ = std::thread::Builder::new().name("ym-net-old".into()).spawn(move || drop(old_tx));
         self.cancel_login_worker();
         self.login = None;
@@ -4652,6 +4681,7 @@ impl App {
         }
         self.rewards_evaluate();
         self.maybe_auto_refresh_radios(crate::radios::wall_now_ms());
+        self.maybe_sync_likes();
         if self.listen_dirty && self.listen_saved.elapsed().as_millis() >= 2_000 {
             self.listen_save();
         }
@@ -5902,10 +5932,76 @@ impl App {
         if crate::is_spotify_profile() || self.uid.is_empty() {
             return;
         }
+        self.likes_sync_inflight = false;
+        self.submit_liked_ids(false);
+    }
+
+    /// Отправляет запрос списка лайков с очередным порядковым номером.
+    fn submit_liked_ids(&mut self, sync: bool) {
+        self.likes_seq = self.likes_seq.wrapping_add(1);
         self.tx_net.submit(net::NetCmd::LikedIds {
             uid: self.uid.clone(),
             reload_view: self.view == View::Collection,
+            sync,
+            seq: self.likes_seq,
         });
+    }
+
+    /// Можно ли сейчас отправить тихую сверку лайков.
+    fn likes_sync_ready(&self) -> bool {
+        if self.likes_sync_inflight
+            || self.likes_toggle_pending > 0
+            || self.login.is_some()
+            || crate::is_spotify_profile()
+            || self.uid.is_empty()
+            || self.token.trim().is_empty()
+        {
+            return false;
+        }
+        if let Some(t) = self.likes_toggled_at {
+            if t.elapsed().as_millis() < LIKES_SYNC_SETTLE_MS {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn submit_likes_sync(&mut self) {
+        self.likes_sync_last_ms = crate::radios::wall_now_ms();
+        self.likes_sync_inflight = true;
+        self.submit_liked_ids(true);
+    }
+
+    /// Фоновая сверка «Мне нравится» по таймеру: треки, добавленные или
+    /// убранные в веб-версии / на другом устройстве, появляются сами.
+    pub fn maybe_sync_likes(&mut self) {
+        if !self.likes_sync_ready() {
+            return;
+        }
+        let now = crate::radios::wall_now_ms();
+        if now < self.likes_sync_retry_at_ms {
+            return;
+        }
+        if now.saturating_sub(self.likes_sync_last_ms) < LIKES_SYNC_INTERVAL_MS {
+            return;
+        }
+        self.submit_likes_sync();
+    }
+
+    /// Ускоряет сверку лайков после клика/возврата в окно: пользователь мог
+    /// только что добавить трек в «Мне нравится» в другом месте.
+    pub fn kick_likes_sync(&mut self) {
+        if !self.likes_sync_ready() {
+            return;
+        }
+        let now = crate::radios::wall_now_ms();
+        if now < self.likes_sync_retry_at_ms {
+            return;
+        }
+        if now.saturating_sub(self.likes_sync_last_ms) < LIKES_SYNC_KICK_MS {
+            return;
+        }
+        self.submit_likes_sync();
     }
 
     fn request_playlist(&mut self, owner_uid: &str, kind: u64) {
@@ -6011,6 +6107,8 @@ impl App {
             return;
         }
         if !self.uid.is_empty() {
+            self.likes_toggle_pending = self.likes_toggle_pending.saturating_add(1);
+            self.likes_toggled_at = Some(Instant::now());
             self.tx_net.submit(net::NetCmd::ToggleLike { uid: self.uid.clone(), track: track.clone(), on });
         }
     }
@@ -6134,6 +6232,11 @@ impl App {
         self.queue_t = 0.0;
         self.prefetch_inflight.clear();
         self.profile_epoch = self.tx_net.bump_epoch();
+        self.likes_sync_inflight = false;
+        self.likes_sync_last_ms = 0;
+        self.likes_sync_retry_at_ms = 0;
+        self.likes_toggle_pending = 0;
+        self.likes_toggled_at = None;
         self.tx_audio.send(AudioCmd::Stop).ok();
         crate::set_active_profile(to);
         self.settings.profile = to.to_string();
@@ -7119,10 +7222,7 @@ impl App {
         self.tx_net.submit(net::NetCmd::RefreshAccount);
         if !self.uid.is_empty() {
             self.tx_net.submit(net::NetCmd::RefreshPlaylists { uid: self.uid.clone() });
-            self.tx_net.submit(net::NetCmd::LikedIds {
-                uid: self.uid.clone(),
-                reload_view: self.view == View::Collection,
-            });
+            self.submit_liked_ids(false);
         }
         if let View::Playlist { owner_uid, kind } = self.view.clone() {
             if self.rows.is_empty() && !self.loading {
@@ -7158,10 +7258,7 @@ impl App {
                     self.snapshot.account = self.account.clone();
                     if !had_uid {
                         self.tx_net.submit(net::NetCmd::RefreshPlaylists { uid: uid.clone() });
-                        self.tx_net.submit(net::NetCmd::LikedIds {
-                            uid,
-                            reload_view: self.view == View::Collection,
-                        });
+                        self.submit_liked_ids(false);
                         if self.view == View::Collection {
                             self.ensure_collection();
                         }
@@ -7308,8 +7405,38 @@ impl App {
                     }
                 }
             }
-            N::LikedIds { result, reload_view } => match result {
+            N::LikedIds { result, reload_view, sync, seq } => {
+                if sync {
+                    self.likes_sync_inflight = false;
+                }
+                if seq < self.likes_applied_seq {
+                    // Ответ на более старый запрос, чем уже применённый: не
+                    // перезаписываем свежий список лайков устаревшим.
+                    if sync {
+                        self.likes_sync_last_ms = 0;
+                    }
+                    return;
+                }
+                match result {
                 Ok(ids) => {
+                    if sync {
+                        // Сверка могла уйти на сервер до локального лайка/анлайка:
+                        // такой ответ устарел — молча перезапросим после паузы.
+                        let unsettled = self.likes_toggle_pending > 0
+                            || self
+                                .likes_toggled_at
+                                .map_or(false, |t| t.elapsed().as_millis() < LIKES_SYNC_SETTLE_MS);
+                        if unsettled {
+                            self.likes_sync_last_ms = 0;
+                            return;
+                        }
+                        self.likes_sync_retry_at_ms = 0;
+                    }
+                    self.likes_applied_seq = seq;
+                    let changed = self.liked_order != ids || {
+                        let fresh: HashSet<&String> = ids.iter().collect();
+                        self.liked.iter().any(|id| !fresh.contains(id))
+                    };
                     self.liked.clear();
                     for id in &ids {
                         self.liked.insert(id.clone());
@@ -7325,21 +7452,32 @@ impl App {
                         .cloned()
                         .collect();
                     if missing.is_empty() {
-                        let _ = store::save_likes_cache(&self.liked_order, &self.liked_tracks);
+                        if !sync || changed {
+                            let _ = store::save_likes_cache(&self.liked_order, &self.liked_tracks);
+                        }
                     } else {
                         self.tx_net.submit(net::NetCmd::TracksByIds { ids: missing });
                     }
+                    let prev_count = self.snapshot.liked_count;
                     self.snapshot.liked_count = self.liked.len() as u64;
-                    if reload_view && self.view == View::Collection {
+                    if (reload_view && self.view == View::Collection) || (sync && changed && self.view == View::Collection) {
                         self.refresh_rows();
                     }
-                    self.persist_snapshot();
+                    if !sync || changed || prev_count != self.snapshot.liked_count {
+                        self.persist_snapshot();
+                    }
                 }
                 Err(e) => {
-                    self.offline = true;
-                    self.status_text = format!("Офлайн: {e}");
+                    if sync {
+                        // Тихая сверка: не пугаем пользователя офлайном, просто ждём.
+                        self.likes_sync_retry_at_ms = crate::radios::wall_now_ms().saturating_add(LIKES_SYNC_RETRY_MS);
+                    } else {
+                        self.offline = true;
+                        self.status_text = format!("Офлайн: {e}");
+                    }
                 }
-            },
+                }
+            }
             N::Tracks { ids: _, result } => match result {
                 Ok(tracks) => {
                     for t in tracks {
@@ -7358,6 +7496,7 @@ impl App {
                 }
             },
             N::LikeToggled { track_id, on, result } => {
+                self.likes_toggle_pending = self.likes_toggle_pending.saturating_sub(1);
                 if let Err(e) = result {
                     if on {
                         self.liked.remove(&track_id);
@@ -7724,6 +7863,7 @@ const ERROR_ALREADY_EXISTS: u32 = 183;
 const WM_DESTROY: u32 = 0x0002;
 const WM_MOVE: u32 = 0x0003;
 const WM_SIZE: u32 = 0x0005;
+const WM_ACTIVATE: u32 = 0x0006;
 const WM_PAINT: u32 = 0x000F;
 const WM_CLOSE: u32 = 0x0010;
 const WM_ERASEBKGND: u32 = 0x0014;
@@ -8448,6 +8588,7 @@ unsafe extern "system" fn mini_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let mut start_drag = false;
             APP.with(|a| {
                 if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
+                    app.kick_likes_sync();
                     action = app
                         .mini_hits
                         .iter()
@@ -9075,12 +9216,25 @@ unsafe extern "system" fn wnd_proc_inner(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
             }
             0
         }
+        WM_ACTIVATE => {
+            // Возврат в окно: сразу сверяем «Мне нравится» — трек мог быть
+            // добавлен в браузере или на другом устройстве только что.
+            if (wp as usize & 0xFFFF) != 0 {
+                APP.with(|a| {
+                    if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
+                        app.kick_likes_sync();
+                    }
+                });
+            }
+            0
+        }
         WM_LBUTTONDOWN => {
             let (x, y) = mouse_xy(lp);
             let mut field_inv: Option<Rect> = None;
             let mut handled = false;
             APP.with(|a| {
                 if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|o| o.as_mut()) {
+                    app.kick_likes_sync();
                     if app.update.modal() {
                         // Модальный оверлей обновления: клики только по его кнопкам.
                         app.pressed = app.hits.hit(x, y).cloned();
@@ -10198,6 +10352,7 @@ pub fn run(token: &str) -> Result<(), String> {
         token.to_string(),
         std::sync::Arc::new(|(epoch, ev): (u64, net::NetEvent)| post_event(UiEvent::Net { epoch, ev })),
     );
+    let profile_epoch = tx_net.epoch();
     let tx_img = image::start(std::sync::Arc::new(|ev: image::ImgEvent| {
         post_event(UiEvent::Cover { key: ev.key, ok: ev.ok })
     }));
@@ -10277,6 +10432,13 @@ pub fn run(token: &str) -> Result<(), String> {
         liked,
         liked_tracks,
         liked_loaded: true,
+        likes_sync_inflight: false,
+        likes_sync_last_ms: 0,
+        likes_sync_retry_at_ms: 0,
+        likes_toggle_pending: 0,
+        likes_toggled_at: None,
+        likes_seq: 0,
+        likes_applied_seq: 0,
         rows: Vec::new(),
         rows_gen: 0,
         rows_source: None,
@@ -10430,7 +10592,7 @@ pub fn run(token: &str) -> Result<(), String> {
         sp_view_tracks: Vec::new(),
         sp_view_source: String::new(),
         sp_playlist_idx: 0,
-        profile_epoch: 0,
+        profile_epoch,
         radio: None,
         vinyl_drag: None,
         vibe_queue: Vec::new(),
