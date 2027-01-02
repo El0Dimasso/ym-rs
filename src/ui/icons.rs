@@ -72,6 +72,25 @@ const LOGO_BURST: [(f32, f32); 55] = [
     (96.0, 25.0), (99.0, 27.0), (148.0, 66.0), (149.0, 64.0), (147.0, 61.0),
 ];
 
+/// Contour of the classic "thumb down" hand in a 24×24 grid (адаптировано из
+/// MDI `thumb-down`, Pictogrammers, Apache-2.0; см. THIRD_PARTY_NOTICES.md).
+/// Контур заранее разбит на отрезки, чтобы рисовать силуэт без аллокаций.
+const THUMB_DOWN_HAND: [(f32, f32); 39] = [
+    (6.000, 3.000), (5.795, 3.010), (5.596, 3.040), (5.405, 3.089),
+    (5.221, 3.156), (5.046, 3.240), (4.881, 3.340), (4.728, 3.455),
+    (4.586, 3.584), (4.457, 3.726), (4.343, 3.880), (4.243, 4.045),
+    (4.160, 4.220), (1.140, 11.270), (1.000, 12.000), (1.000, 14.000),
+    (1.030, 14.347), (1.121, 14.684), (1.268, 15.000), (1.468, 15.286),
+    (1.714, 15.532), (2.000, 15.732), (2.316, 15.879), (2.653, 15.970),
+    (3.000, 16.000), (9.310, 16.000), (8.770, 21.940), (9.830, 23.000),
+    (16.410, 16.410), (17.000, 15.000), (17.000, 5.000), (16.970, 4.653),
+    (16.879, 4.316), (16.732, 4.000), (16.532, 3.714), (16.286, 3.468),
+    (16.000, 3.268), (15.684, 3.121), (15.347, 3.030),
+];
+const THUMB_DOWN_CUFF: [(f32, f32); 4] = [
+    (19.000, 15.000), (23.000, 15.000), (23.000, 3.000), (19.000, 3.000),
+];
+
 /// App logo: the rounded-square tile (`bg`: black on the dark theme, white for
 /// a light theme) with the red burst from `ym.ico` (`sun`) at the icon's
 /// original geometry, drawn as an anti-aliased vector polygon.
@@ -223,12 +242,26 @@ pub fn draw(g: &G, icon: Icon, rect: Rect, argb: u32) {
             );
         }
         Icon::ThumbDown => {
-            let rad = 0.10 * w.min(h);
-            // Манжета слева, кулак и палец справа, загнутый вниз.
-            g.fill_round(r(x + 0.08 * w, y + 0.25 * h, 0.11 * w, 0.34 * h), 0.035 * w, argb);
-            g.fill_round(r(x + 0.20 * w, y + 0.20 * h, 0.42 * w, 0.36 * h), 0.12 * w, argb);
-            g.fill_round(r(x + 0.48 * w, y + 0.32 * h, 0.30 * w, 0.20 * h), 0.09 * w, argb);
-            g.fill_round(r(x + 0.60 * w, y + 0.38 * h, 0.20 * w, 0.48 * h), rad, argb);
+            // Классический силуэт «большой палец вниз» (MDI thumb-down):
+            // кулак с высунутым вниз пальцем слева и отдельная манжета справа.
+            // Координаты контура заданы в сетке 24×24 и укладываются в
+            // центральные 88%×80% иконки, чтобы не липнуть к краям кнопки.
+            let map = |p: (f32, f32)| -> (f32, f32) {
+                (
+                    x + (0.06 + (p.0 - 1.0) * 0.04) * w,
+                    y + (0.10 + (p.1 - 3.0) * 0.04) * h,
+                )
+            };
+            let mut hand = [(0.0f32, 0.0f32); THUMB_DOWN_HAND.len()];
+            for (dst, &p) in hand.iter_mut().zip(THUMB_DOWN_HAND.iter()) {
+                *dst = map(p);
+            }
+            g.fill_poly_f(&hand, argb);
+            let mut cuff = [(0.0f32, 0.0f32); THUMB_DOWN_CUFF.len()];
+            for (dst, &p) in cuff.iter_mut().zip(THUMB_DOWN_CUFF.iter()) {
+                *dst = map(p);
+            }
+            g.fill_poly_f(&cuff, argb);
         }
         Icon::Volume => {
             g.fill_poly(
@@ -316,6 +349,45 @@ pub fn draw(g: &G, icon: Icon, rect: Rect, argb: u32) {
             let sw = stroke * 1.05;
             g.draw_line((x + 0.24 * w).round() as i32, (y + 0.24 * h).round() as i32, (x + 0.76 * w).round() as i32, (y + 0.76 * h).round() as i32, argb, sw);
             g.draw_line((x + 0.76 * w).round() as i32, (y + 0.24 * h).round() as i32, (x + 0.24 * w).round() as i32, (y + 0.76 * h).round() as i32, argb, sw);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::draw;
+
+    fn alpha_at(px: &[u32], w: i32, x: i32, y: i32) -> u32 {
+        px[(y * w + x) as usize] >> 24
+    }
+
+    #[test]
+    fn thumb_down_has_cuff_gap_and_downward_thumb() {
+        let (w, h) = (40, 40);
+        let px = draw::render_argb(w, h, |g| {
+            draw(g, Icon::ThumbDown, Rect::new(0, 0, w, h), 0xFFFF_FFFF)
+        });
+        let opaque = px.iter().filter(|&&p| p >> 24 > 128).count();
+        assert!(
+            (200..900).contains(&opaque),
+            "unexpected filled area: {opaque}"
+        );
+        // Row through the palm: hand and cuff are separated by a transparent gap.
+        let row: Vec<bool> = (0..w).map(|x| alpha_at(&px, w, x, 12) > 128).collect();
+        let runs = usize::from(row[0]) + row.windows(2).filter(|p| !p[0] && p[1]).count();
+        assert_eq!(runs, 2, "cuff must be detached from the hand: {row:?}");
+        // The thumb sticks down below the palm, so the lower part is narrower.
+        let palm = row.iter().filter(|&&b| b).count();
+        let tip: Vec<bool> = (0..w).map(|x| alpha_at(&px, w, x, 32) > 128).collect();
+        let tip_w = tip.iter().filter(|&&b| b).count();
+        assert!(
+            tip_w >= 3 && tip_w * 3 < palm,
+            "thumb tip {tip_w} vs palm {palm}"
+        );
+        // All corners stay empty.
+        for &(x, y) in &[(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+            assert_eq!(alpha_at(&px, w, x, y), 0);
         }
     }
 }
