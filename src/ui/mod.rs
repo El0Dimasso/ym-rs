@@ -8507,7 +8507,7 @@ pub(crate) fn perf_log(app: &App, line: &str) {
     append_log(&app.log_path.with_file_name("perf.log"), line);
 }
 
-/// GDI font for native EDIT controls, using the bundled Rubik Black family so
+/// GDI font for native EDIT controls, using the bundled Rubik Regular family so
 /// inputs match the rest of the UI. The resource is registered once per process.
 fn ui_edit_font(dpi: u32) -> HANDLE {
     use std::sync::OnceLock;
@@ -8523,12 +8523,12 @@ fn ui_edit_font(dpi: u32) -> HANDLE {
                 AddFontResourceExW(w.as_ptr(), 0x10, ptr::null_mut()); // FR_PRIVATE
             }
         }
-        "Rubik Black".encode_utf16().chain(std::iter::once(0)).collect()
+        "Rubik".encode_utf16().chain(std::iter::once(0)).collect()
     });
     unsafe {
-        // 9.5pt scaled to the window DPI; FW_HEAVY=900, CLEARTYPE_QUALITY=5.
+        // 9.5pt scaled to the window DPI; FW_NORMAL=400, CLEARTYPE_QUALITY=5.
         let height = -((dpi as f64 * 9.5 / 72.0).round() as i32).max(10);
-        CreateFontW(height, 0, 0, 0, 900, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr())
+        CreateFontW(height, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr())
     }
 }
 

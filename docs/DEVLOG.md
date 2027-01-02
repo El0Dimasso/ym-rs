@@ -248,11 +248,14 @@
   (`VibeSessionNew` → `VibeSessionTracks` с уже слышанными id), свежие треки
   дописываются в очередь и строки, с ретраями при пустом ответе/ошибке; на «Моей
   волне» и вайб-волне механизм не включается. Ключ поколения `RADIO_GEN_BIT`.
-- **Шрифт Rubik Black** — `assets/fonts/Rubik-Black.ttf` (SIL OFL 1.1,
-  `assets/fonts/OFL.txt`) встроен в exe (`include_bytes!`): GDI+ (`draw.rs`:
-  `GdipNewPrivateFontCollection`, `font_family` → «Rubik Black», `Font::new`) и поля
-  ввода EDIT (`ui_edit_font`: `AddFontResourceExW` + `CreateFontW`, weight 900) —
-  весь интерфейс и поля набраны этим шрифтом.
+- **Шрифт Rubik (Regular / SemiBold / Bold)** — `assets/fonts/Rubik-Regular.ttf`,
+  `Rubik-SemiBold.ttf`, `Rubik-Bold.ttf` (SIL OFL 1.1, `assets/fonts/OFL.txt`)
+  встроены в exe (`include_bytes!`): GDI+ (`draw.rs`, отдельная private-коллекция на
+  каждое начертание: `Font::new` → Regular для обычного текста, SemiBold для мелких
+  заголовков/меток, Bold для крупных заголовков ≥20 px) и поля ввода EDIT
+  (`ui_edit_font`: `AddFontResourceExW` + `CreateFontW`, weight 400, family «Rubik»).
+  Раньше весь UI был набран Rubik Black, но на малых размерах сверхтяжёлое
+  начертание закрывало просвет у строчной «с» и она читалась как «о».
 - **Потоковое воспроизведение (MFPlay)** — `src/mfplay.rs` открывает HTTPS-поток через
   Media Foundation MFPlay (`mfplay.dll` загружается динамически, COM/STA + pump
   событий в аудио-воркере) и начинает играть после небольшого буфера, не дожидаясь
@@ -410,8 +413,9 @@ ym_rs gui                    окно (можно и без консоли: ym_r
 - `src/audio_eq.rs` — визуализатор: WASAPI loopback с устройства вывода → 3 сглаженные
   полосы (бас / середина / верх) для эквалайзера и 24-полосный спектр (FFT 2048,
   30 Гц–17 кГц) для линии-визуализатора
-- `assets/fonts/Rubik-Black.ttf`, `assets/fonts/OFL.txt` — встроенный шрифт интерфейса
-  (Rubik Black, SIL OFL 1.1)
+- `assets/fonts/Rubik-Regular.ttf`, `assets/fonts/Rubik-SemiBold.ttf`,
+  `assets/fonts/Rubik-Bold.ttf`, `assets/fonts/OFL.txt` — встроенные шрифты интерфейса
+  (Rubik, SIL OFL 1.1)
 - `src/gui.rs` — прежнее (legacy) Win32-окно: listbox'ы, строка статуса, ползунок громкости;
   все MCI-вызовы — в UI-потоке, фоновые потоки только качают треки
 - `src/ui/mod.rs` — новое нативное окно (Win32 + GDI+): цикл сообщений, состояние `App`,

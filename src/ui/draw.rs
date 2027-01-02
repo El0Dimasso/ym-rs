@@ -317,25 +317,66 @@ pub fn tonearm_bitmap(skin: usize) -> Option<usize> {
     }
 }
 
-/// Rubik Black (SIL OFL 1.1) is embedded into the executable so the app always
-/// has its single heavy display face regardless of what is installed on the PC.
-pub const UI_FONT_BYTES: &[u8] = include_bytes!("../../assets/fonts/Rubik-Black.ttf");
-const UI_FONT_NAME: &str = "Rubik Black";
+/// Rubik (SIL OFL 1.1) is embedded in three static weights. Using Regular,
+/// SemiBold and Bold instead of a single Black face keeps apertures open at
+/// small sizes: in Black the lowercase «с» reads like «о».
+pub const UI_FONT_REGULAR_BYTES: &[u8] =
+    include_bytes!("../../assets/fonts/Rubik-Regular.ttf");
+pub const UI_FONT_SEMIBOLD_BYTES: &[u8] =
+    include_bytes!("../../assets/fonts/Rubik-SemiBold.ttf");
+pub const UI_FONT_BOLD_BYTES: &[u8] = include_bytes!("../../assets/fonts/Rubik-Bold.ttf");
 
-/// Writes the embedded Rubik Black TTF next to the app data and returns its
-/// path. GDI+ can only load private font collections from a file path.
-pub fn ensure_ui_font_file() -> Option<std::path::PathBuf> {
-    let dir = match std::env::var_os("LOCALAPPDATA") {
+#[derive(Clone, Copy)]
+enum UiFace {
+    Regular,
+    SemiBold,
+    Bold,
+}
+
+impl UiFace {
+    /// Body text is Regular; small emphasised text is SemiBold; larger bold
+    /// headings use Bold. SemiBold/Bold stay legible where Black closed «с».
+    fn for_font(px: f32, bold: bool) -> UiFace {
+        if !bold {
+            UiFace::Regular
+        } else if px >= 20.0 {
+            UiFace::Bold
+        } else {
+            UiFace::SemiBold
+        }
+    }
+
+    fn assets(self) -> (&'static [u8], &'static str, &'static str) {
+        match self {
+            UiFace::Regular => (UI_FONT_REGULAR_BYTES, "Rubik-Regular.ttf", "Rubik"),
+            UiFace::SemiBold => (
+                UI_FONT_SEMIBOLD_BYTES,
+                "Rubik-SemiBold.ttf",
+                "Rubik SemiBold",
+            ),
+            UiFace::Bold => (UI_FONT_BOLD_BYTES, "Rubik-Bold.ttf", "Rubik"),
+        }
+    }
+}
+
+fn font_dir() -> std::path::PathBuf {
+    match std::env::var_os("LOCALAPPDATA") {
         Some(v) if !v.is_empty() => std::path::PathBuf::from(v).join("ym-rs").join("fonts"),
         _ => std::env::temp_dir().join("ym-rs-fonts"),
-    };
-    let path = dir.join("Rubik-Black.ttf");
+    }
+}
+
+/// Writes one embedded TTF next to the app data and returns its path. GDI+
+/// can only load private font collections from a file path.
+fn ensure_font_file(file_name: &str, bytes: &[u8]) -> Option<std::path::PathBuf> {
+    let dir = font_dir();
+    let path = dir.join(file_name);
     let same = std::fs::metadata(&path)
-        .map(|m| m.len() == UI_FONT_BYTES.len() as u64)
+        .map(|m| m.len() == bytes.len() as u64)
         .unwrap_or(false);
     if !same {
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(&path, UI_FONT_BYTES);
+        let _ = std::fs::write(&path, bytes);
     }
     if path.exists() {
         Some(path)
@@ -344,17 +385,20 @@ pub fn ensure_ui_font_file() -> Option<std::path::PathBuf> {
     }
 }
 
-/// The "Rubik Black" font family is resolved once per process: resolving it on
-/// every `Font::new` took tens of ms per call and blew the first-paint budget.
-/// The private collection and family live for the whole process (GDI+ is never
-/// shut down), so family handles stay valid.
-fn font_family() -> *mut c_void {
-    use std::sync::OnceLock;
-    static FAMILY: OnceLock<usize> = OnceLock::new();
-    let p = *FAMILY.get_or_init(|| unsafe {
+/// Writes the embedded Regular TTF (used by native EDIT controls) and returns
+/// its path.
+pub fn ensure_ui_font_file() -> Option<std::path::PathBuf> {
+    ensure_font_file("Rubik-Regular.ttf", UI_FONT_REGULAR_BYTES)
+}
+
+/// Resolves one Rubik face from its own private collection. Each weight lives
+/// in a separate collection because GDI+ only understands Regular/Bold styles
+/// and would otherwise merge or miss the static SemiBold/Bold instances.
+fn init_font_family(bytes: &'static [u8], file_name: &str, fallback: &str) -> usize {
+    unsafe {
         let mut collection: *mut c_void = std::ptr::null_mut();
         if raw::GdipNewPrivateFontCollection(&mut collection) == 0 && !collection.is_null() {
-            if let Some(path) = ensure_ui_font_file() {
+            if let Some(path) = ensure_font_file(file_name, bytes) {
                 let w: Vec<u16> = path
                     .to_string_lossy()
                     .encode_utf16()
@@ -379,7 +423,7 @@ fn font_family() -> *mut c_void {
             }
         }
         // Fallbacks: family by name, then generic sans-serif.
-        let name: Vec<u16> = UI_FONT_NAME.encode_utf16().chain(std::iter::once(0)).collect();
+        let name: Vec<u16> = fallback.encode_utf16().chain(std::iter::once(0)).collect();
         let mut family: *mut c_void = std::ptr::null_mut();
         if raw::GdipCreateFontFamilyFromName(name.as_ptr(), std::ptr::null_mut(), &mut family) != 0
             || family.is_null()
@@ -388,8 +432,29 @@ fn font_family() -> *mut c_void {
             raw::GdipGetGenericFontFamilySansSerif(&mut family);
         }
         family as usize
-    });
-    p as *mut c_void
+    }
+}
+
+/// Families are resolved once per process: resolving them on every `Font::new`
+/// took tens of ms per call and blew the first-paint budget. Collections and
+/// families live for the whole process (GDI+ is never shut down).
+fn font_family(face: UiFace) -> *mut c_void {
+    use std::sync::OnceLock;
+    let (bytes, file_name, fallback) = face.assets();
+    match face {
+        UiFace::Regular => {
+            static FAMILY: OnceLock<usize> = OnceLock::new();
+            *FAMILY.get_or_init(|| init_font_family(bytes, file_name, fallback)) as *mut c_void
+        }
+        UiFace::SemiBold => {
+            static FAMILY: OnceLock<usize> = OnceLock::new();
+            *FAMILY.get_or_init(|| init_font_family(bytes, file_name, fallback)) as *mut c_void
+        }
+        UiFace::Bold => {
+            static FAMILY: OnceLock<usize> = OnceLock::new();
+            *FAMILY.get_or_init(|| init_font_family(bytes, file_name, fallback)) as *mut c_void
+        }
+    }
 }
 
 impl Font {
@@ -400,12 +465,11 @@ impl Font {
                 return Font(h as *mut c_void);
             }
             let h = unsafe {
-                let family = font_family();
+                let family = font_family(UiFace::for_font(px, bold));
                 let mut font: *mut c_void = std::ptr::null_mut();
                 if !family.is_null() {
-                    // Unit: 2 = UnitPixel. Rubik Black has a single heavy style,
-                    // so every size uses style 0 (Regular) — asking for Bold on
-                    // a one-weight family makes GDI+ fall back or fail.
+                    // Unit: 2 = UnitPixel; each face is loaded as its own family,
+                    // so style stays Regular.
                     raw::GdipCreateFont(family, px, 0, 2, &mut font);
                 }
                 font as usize
@@ -1871,6 +1935,24 @@ mod tests {
         assert_eq!(a.handle(), b.handle(), "same size+weight must share one GDI+ font");
         assert_ne!(a.handle(), bold.handle());
         assert_ne!(a.handle(), other.handle());
+    }
+
+    #[test]
+    fn rubik_weights_are_embedded_and_written() {
+        assert!(UI_FONT_REGULAR_BYTES.len() > 1000);
+        assert!(UI_FONT_SEMIBOLD_BYTES.len() > 1000);
+        assert!(UI_FONT_BOLD_BYTES.len() > 1000);
+        assert_ne!(UI_FONT_REGULAR_BYTES.len(), UI_FONT_SEMIBOLD_BYTES.len());
+        assert_ne!(UI_FONT_SEMIBOLD_BYTES.len(), UI_FONT_BOLD_BYTES.len());
+        let regular = ensure_ui_font_file().expect("regular font must be written");
+        assert!(regular.exists());
+        assert!(regular.ends_with("Rubik-Regular.ttf"));
+        // Three distinct faces: regular body, semibold small labels, bold headings.
+        let body = Font::new(12.0, false);
+        let label = Font::new(12.0, true);
+        let heading = Font::new(24.0, true);
+        assert!(!body.handle().is_null() && !label.handle().is_null() && !heading.handle().is_null());
+        assert_ne!(body.handle(), label.handle());
     }
 
     #[test]
