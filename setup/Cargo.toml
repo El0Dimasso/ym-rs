@@ -1,6 +1,6 @@
 [package]
 name = "ym_rs_setup"
-version = "0.1.0"
+version = "0.2.3"
 edition = "2021"
 description = "Установщик ym-rs: скачивает последнюю версию с GitHub и ставит её в LOCALAPPDATA"
 license = "MIT"

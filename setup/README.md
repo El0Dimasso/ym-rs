@@ -9,3 +9,5 @@ cargo build --release
 ```
 
 Удаление установленной копии: `%LOCALAPPDATA%\Programs\ym-rs\ym-rs-setup.exe --uninstall`.
+
+Установщик и приложение содержат версию, описание, иконку и манифест в PE-ресурсах (их встраивает `build.rs` без линкера MSVC). Ярлыки создаются нативно через COM (`IShellLinkW`), процессы `ym-rs.exe` закрываются через Toolhelp API, а отложенное удаление каталога выполняет временная копия установщика в режиме `--cleanup-dir` — без PowerShell, `cmd.exe`, `taskkill` и `WScript.Shell`.

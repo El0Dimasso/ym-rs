@@ -1,6 +1,10 @@
 //! ym-rs-setup: скачивает последнюю версию ym-rs.exe с GitHub Releases,
 //! проверяет SHA-256, ставит в %LOCALAPPDATA%\Programs\ym-rs, создаёт ярлыки
 //! и запись в «Установленных приложениях». Без внешних зависимостей.
+//!
+//! Ярлыки создаются через COM (IShellLinkW), процессы закрываются через
+//! Toolhelp API, отложенное удаление каталога выполняет сам установщик в
+//! режиме `--cleanup-dir` — без PowerShell и cmd.exe.
 
 #![windows_subsystem = "console"]
 
@@ -22,6 +26,26 @@ const APP_URL: &str = "https://github.com/El0Dimasso/ym-rs/releases/latest/downl
 const SUMS_URL: &str = "https://github.com/El0Dimasso/ym-rs/releases/latest/download/SHA256SUMS.txt";
 const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\ym-rs";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+const CLSID_SHELL_LINK: Guid = Guid {
+    data1: 0x0002_1401,
+    data2: 0,
+    data3: 0,
+    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+};
+const IID_ISHELL_LINK_W: Guid = Guid {
+    data1: 0x0002_14F9,
+    data2: 0,
+    data3: 0,
+    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+};
+const IID_IPERSIST_FILE: Guid = Guid {
+    data1: 0x0000_010B,
+    data2: 0,
+    data3: 0,
+    data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+};
 
 #[repr(C)]
 struct Guid {
@@ -40,9 +64,31 @@ const FOLDERID_DESKTOP: Guid = Guid {
 
 type Hkey = *mut c_void;
 
+#[repr(C)]
+struct ProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn SetConsoleOutputCP(code_page: u32) -> i32;
+    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+    fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    fn QueryFullProcessImageNameW(process: *mut c_void, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+    fn TerminateProcess(process: *mut c_void, code: u32) -> i32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+    fn MoveFileExW(existing: *const u16, new_name: *const u16, flags: u32) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -53,6 +99,15 @@ extern "system" {
 #[link(name = "ole32")]
 extern "system" {
     fn CoTaskMemFree(pv: *mut c_void);
+    fn CoInitializeEx(reserved: *mut c_void, coinit: u32) -> i32;
+    fn CoUninitialize();
+    fn CoCreateInstance(
+        clsid: *const Guid,
+        outer: *mut c_void,
+        clsctx: u32,
+        iid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -93,6 +148,7 @@ struct Args {
     no_registry: bool,
     help: bool,
     dir: Option<PathBuf>,
+    cleanup_dir: Option<PathBuf>,
 }
 
 fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Args, String> {
@@ -122,6 +178,20 @@ fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<Args, String> {
                     return Err("Пустой путь в --dir=".into());
                 }
                 a.dir = Some(PathBuf::from(v));
+            }
+            "--cleanup-dir" => {
+                let v = it.next().ok_or_else(|| "После --cleanup-dir нужен путь".to_string())?;
+                if v.is_empty() {
+                    return Err("Пустой путь после --cleanup-dir".into());
+                }
+                a.cleanup_dir = Some(PathBuf::from(v));
+            }
+            other if other.starts_with("--cleanup-dir=") => {
+                let v = &other["--cleanup-dir=".len()..];
+                if v.is_empty() {
+                    return Err("Пустой путь в --cleanup-dir=".into());
+                }
+                a.cleanup_dir = Some(PathBuf::from(v));
             }
             other => return Err(format!("Неизвестный аргумент: {other} (см. --help)")),
         }
@@ -249,59 +319,85 @@ fn startmenu_lnk() -> Option<PathBuf> {
     })
 }
 
-fn ps_quote(s: &str) -> String {
-    s.replace('\'', "''")
+unsafe fn vtable_entry(obj: *mut c_void, slot: usize) -> *const c_void {
+    let vtable = *(obj as *const *const *const c_void);
+    *vtable.add(slot)
 }
 
-fn b64(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(T[((n >> 18) & 63) as usize] as char);
-        out.push(T[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
-    }
-    out
-}
-
-fn encode_utf16_b64(script: &str) -> String {
-    let mut bytes = Vec::with_capacity(script.len() * 2);
-    for u in script.encode_utf16() {
-        bytes.extend_from_slice(&u.to_le_bytes());
-    }
-    b64(&bytes)
-}
-
-fn run_powershell_encoded(script: &str) -> Result<(), String> {
-    let enc = encode_utf16_b64(script);
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", &enc])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Не удалось запустить PowerShell: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("PowerShell завершился с ошибкой: {}", err.trim()));
-    }
-    Ok(())
-}
-
+/// Creates a .lnk shortcut natively through IShellLinkW + IPersistFile.
 fn create_shortcut(lnk: &Path, dir: &Path) -> Result<(), String> {
     if let Some(parent) = lnk.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать {}: {e}", parent.display()))?;
     }
-    let lnk_s = ps_quote(&lnk.to_string_lossy());
-    let dir_s = ps_quote(&dir.to_string_lossy());
-    let exe_s = ps_quote(&dir.join("ym-rs.exe").to_string_lossy());
-    let script = format!(
-        "$ErrorActionPreference='Stop';$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{lnk_s}');$s.TargetPath='{exe_s}';$s.WorkingDirectory='{dir_s}';$s.IconLocation='{exe_s},0';$s.Description='ym-rs — Яндекс Музыка на Rust';$s.Save()"
-    );
-    run_powershell_encoded(&script).map_err(|e| format!("Не удалось создать ярлык {}: {e}", lnk.display()))
+    let target = wide(&dir.join("ym-rs.exe").to_string_lossy());
+    let workdir = wide(&dir.to_string_lossy());
+    let icon = wide(&dir.join("ym-rs.exe").to_string_lossy());
+    let desc = wide("ym-rs — Яндекс Музыка на Rust");
+    let lnk_w = wide(&lnk.to_string_lossy());
+    unsafe {
+        let init = CoInitializeEx(ptr::null_mut(), 0x2);
+        let did_init = init == 0 || init == 1;
+        if init < 0 {
+            return Err(format!("Не удалось инициализировать COM (код 0x{:08X})", init as u32));
+        }
+        let mut link: *mut c_void = ptr::null_mut();
+        let hr = CoCreateInstance(
+            &CLSID_SHELL_LINK,
+            ptr::null_mut(),
+            1,
+            &IID_ISHELL_LINK_W,
+            &mut link,
+        );
+        if hr < 0 || link.is_null() {
+            if did_init {
+                CoUninitialize();
+            }
+            return Err(format!("Не удалось создать ярлык {} (COM 0x{:08X})", lnk.display(), hr as u32));
+        }
+        type SetPathFn = unsafe extern "system" fn(*mut c_void, *const u16) -> i32;
+        type SetDescriptionFn = unsafe extern "system" fn(*mut c_void, *const u16) -> i32;
+        type SetWorkingDirectoryFn = unsafe extern "system" fn(*mut c_void, *const u16) -> i32;
+        type SetIconLocationFn = unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32;
+        type QueryInterfaceFn =
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32;
+        type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+        type SaveFn = unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32;
+
+        let mut result = Ok(());
+        let set_path: SetPathFn = std::mem::transmute(vtable_entry(link, 20));
+        let set_desc: SetDescriptionFn = std::mem::transmute(vtable_entry(link, 7));
+        let set_dir: SetWorkingDirectoryFn = std::mem::transmute(vtable_entry(link, 9));
+        let set_icon: SetIconLocationFn = std::mem::transmute(vtable_entry(link, 17));
+        if set_path(link, target.as_ptr()) < 0
+            || set_desc(link, desc.as_ptr()) < 0
+            || set_dir(link, workdir.as_ptr()) < 0
+            || set_icon(link, icon.as_ptr(), 0) < 0
+        {
+            result = Err(format!("Не удалось заполнить ярлык {}", lnk.display()));
+        }
+        if result.is_ok() {
+            let qi: QueryInterfaceFn = std::mem::transmute(vtable_entry(link, 0));
+            let mut pf: *mut c_void = ptr::null_mut();
+            let qhr = qi(link, &IID_IPERSIST_FILE, &mut pf);
+            if qhr < 0 || pf.is_null() {
+                result = Err(format!("Не удалось сохранить ярлык {} (COM 0x{:08X})", lnk.display(), qhr as u32));
+            } else {
+                let save: SaveFn = std::mem::transmute(vtable_entry(pf, 6));
+                let shr = save(pf, lnk_w.as_ptr(), 1);
+                if shr < 0 {
+                    result = Err(format!("Не удалось сохранить ярлык {} (COM 0x{:08X})", lnk.display(), shr as u32));
+                }
+                let rel: ReleaseFn = std::mem::transmute(vtable_entry(pf, 2));
+                rel(pf);
+            }
+        }
+        let rel: ReleaseFn = std::mem::transmute(vtable_entry(link, 2));
+        rel(link);
+        if did_init {
+            CoUninitialize();
+        }
+        result
+    }
 }
 
 fn create_shortcuts(dir: &Path) -> Result<(), String> {
@@ -544,18 +640,88 @@ fn install(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
-fn schedule_remove_dir(dir: &Path) {
-    let script = format!(
-        "Start-Sleep -Milliseconds 1200; Remove-Item -LiteralPath '{}' -Recurse -Force -ErrorAction SilentlyContinue",
-        ps_quote(&dir.to_string_lossy())
-    );
-    let enc = encode_utf16_b64(&script);
-    let _ = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", &enc])
+/// Closes only the ym-rs.exe process that belongs to this install directory.
+fn terminate_installed_processes(dir: &Path) {
+    let target = dir.join("ym-rs.exe");
+    let target_s = target.to_string_lossy();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(2, 0);
+        if snap.is_null() || snap as isize == -1 {
+            return;
+        }
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let name_len = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                let name = String::from_utf16_lossy(&entry.sz_exe_file[..name_len]);
+                if name.eq_ignore_ascii_case("ym-rs.exe") {
+                    let proc = OpenProcess(0x1001, 0, entry.th32_process_id);
+                    if !proc.is_null() {
+                        let mut buf = [0u16; 1024];
+                        let mut len = buf.len() as u32;
+                        if QueryFullProcessImageNameW(proc, 0, buf.as_mut_ptr(), &mut len) != 0 {
+                            let path = String::from_utf16_lossy(&buf[..len as usize]);
+                            if path.eq_ignore_ascii_case(&target_s) {
+                                let _ = TerminateProcess(proc, 0);
+                            }
+                        }
+                        CloseHandle(proc);
+                    }
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+}
+
+fn remove_dir_with_retries(dir: &Path) {
+    for _ in 0..150 {
+        if !dir.exists() {
+            break;
+        }
+        let _ = fs::remove_dir_all(dir);
+        if !dir.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn cleanup_removed_dir(dir: &Path) {
+    remove_dir_with_retries(dir);
+    // The helper lives in %TEMP%; schedule its own cleanup for next reboot.
+    if let Ok(cur) = env::current_exe() {
+        let w = wide(&cur.to_string_lossy());
+        unsafe {
+            let _ = MoveFileExW(w.as_ptr(), ptr::null(), 4); // MOVEFILE_DELAY_UNTIL_REBOOT
+        }
+    }
+}
+
+fn schedule_cleanup(dir: &Path) {
+    let Ok(cur) = env::current_exe() else {
+        return;
+    };
+    let tmp = env::temp_dir().join(format!("ym-rs-uninstall-{}.exe", std::process::id()));
+    if fs::copy(&cur, &tmp).is_err() {
+        return;
+    }
+    let _ = Command::new(&tmp)
+        .arg("--cleanup-dir")
+        .arg(dir)
+        .arg("--silent")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
         .spawn();
 }
 
@@ -563,14 +729,8 @@ fn uninstall(args: &Args) -> Result<(), String> {
     let dir = args.dir.clone().unwrap_or_else(default_install_dir);
     println!("Удаление ym-rs из {}…", dir.display());
 
-    let _ = Command::new("taskkill")
-        .args(["/IM", "ym-rs.exe", "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    std::thread::sleep(std::time::Duration::from_millis(700));
+    terminate_installed_processes(&dir);
+    std::thread::sleep(std::time::Duration::from_millis(500));
 
     if !args.no_shortcuts {
         for p in [desktop_lnk(), startmenu_lnk()].into_iter().flatten() {
@@ -596,9 +756,9 @@ fn uninstall(args: &Args) -> Result<(), String> {
             }
         }
         // Если каталог уже пуст — удаляем сразу; иначе (запущенный установщик
-        // или занятые файлы) откладываем удаление до выхода процесса.
+        // из этого каталога) передаём удаление временной копии себя же.
         if fs::remove_dir(&dir).is_err() && dir.exists() {
-            schedule_remove_dir(&dir);
+            schedule_cleanup(&dir);
         }
     }
     println!("ym-rs удалён.");
@@ -619,6 +779,12 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if let Some(dir) = args.cleanup_dir.clone() {
+        // Hidden helper started by `uninstall`: wait until the uninstaller
+        // exits, remove the install directory, then delete the helper itself.
+        cleanup_removed_dir(&dir);
+        return;
+    }
     if args.help {
         print_help();
         return;
@@ -661,8 +827,49 @@ mod tests {
         let b = parse_args(["--dir=C:\\x".to_string(), "--help".to_string()]).unwrap();
         assert!(b.help);
         assert_eq!(b.dir, Some(PathBuf::from("C:\\x")));
+        let c = parse_args([
+            "--cleanup-dir".to_string(),
+            "C:\\Temp\\old".to_string(),
+            "--silent".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(c.cleanup_dir, Some(PathBuf::from("C:\\Temp\\old")));
+        let d = parse_args([
+            "--cleanup-dir=C:\\Temp\\old2".to_string(),
+            "--silent".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(d.cleanup_dir, Some(PathBuf::from("C:\\Temp\\old2")));
+        assert!(parse_args(["--cleanup-dir".to_string()]).is_err());
+        assert!(parse_args(["--cleanup-dir=".to_string()]).is_err());
         assert!(parse_args(["--nope".to_string()]).is_err());
         assert!(parse_args(["--dir".to_string()]).is_err());
+    }
+
+    #[test]
+    fn create_shortcut_writes_lnk_file() {
+        let dir = env::temp_dir().join(format!("ym-rs-shortcut-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let lnk = dir.join("Ярлык тест.lnk");
+        create_shortcut(&lnk, &dir).unwrap();
+        let meta = fs::metadata(&lnk).unwrap();
+        assert!(meta.len() > 100, "shortcut is too small: {}", meta.len());
+        let bytes = fs::read(&lnk).unwrap();
+        // .lnk files start with the Shell Link header magic.
+        assert_eq!(&bytes[..4], &[0x4C, 0x00, 0x00, 0x00]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_dir_with_retries_deletes_nested_tree() {
+        let dir = env::temp_dir().join(format!("ym-rs-cleanup-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("a.txt"), b"x").unwrap();
+        fs::write(dir.join("sub").join("b.bin"), b"yy").unwrap();
+        remove_dir_with_retries(&dir);
+        assert!(!dir.exists());
     }
 
     #[test]
