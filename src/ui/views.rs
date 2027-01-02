@@ -3652,6 +3652,147 @@ fn playing_row(app: &App) -> Option<usize> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArtistHitKind {
+    Row,
+    Player,
+}
+
+fn artist_is_hovered(app: &App, id: &str, kind: ArtistHitKind) -> bool {
+    if id.is_empty() {
+        return false;
+    }
+    match (kind, app.hover.as_ref()) {
+        (ArtistHitKind::Row, Some(Hit::ArtistLink(h))) => &**h == id,
+        (ArtistHitKind::Player, Some(Hit::PlayerArtist(h))) => &**h == id,
+        _ => false,
+    }
+}
+
+fn push_artist_hit(app: &mut App, r: Rect, clip: Rect, id: &str, kind: ArtistHitKind, group: Option<HoverGroup>) {
+    if id.is_empty() {
+        return;
+    }
+    let arc = app.intern_artist(id);
+    let hit = match kind {
+        ArtistHitKind::Row => Hit::ArtistLink(arc),
+        ArtistHitKind::Player => Hit::PlayerArtist(arc),
+    };
+    match group {
+        Some(grp) => add_hit_grouped(app, r, clip, hit, grp),
+        None => add_hit(app, r, clip, hit),
+    }
+}
+
+/// Строка исполнителей под названием трека или в плеере.
+/// Один артист рисуется обычным текстом (хит — только по ширине текста);
+/// несколько — отдельными кликабельными плашками, чтобы можно было открыть
+/// второго/третьего исполнителя.
+#[allow(clippy::too_many_arguments)]
+fn paint_artist_line(
+    app: &mut App,
+    g: &G,
+    dpi: u32,
+    area: Rect,
+    clip: Rect,
+    font: &Font,
+    t: &api::Track,
+    prefix: Option<&str>,
+    group: Option<HoverGroup>,
+    kind: ArtistHitKind,
+    base_col: u32,
+) {
+    if area.w <= 0 || area.h <= 0 {
+        return;
+    }
+    let mut x = area.x;
+    if let Some(p) = prefix {
+        if !p.is_empty() {
+            let (pw, _) = g.measure_text(p, font);
+            let pw = (pw.ceil() as i32).min(area.w);
+            g.text(p, font, Rect::new(area.x, area.y, pw, area.h), base_col, TextFlags::LEFT | TextFlags::VCENTER);
+            x += pw + s(4, dpi);
+        }
+    }
+    let avail = (area.right() - x).max(0);
+    if avail <= 0 {
+        return;
+    }
+    let count = if t.artists.is_empty() {
+        usize::from(!t.artist.trim().is_empty())
+    } else {
+        t.artists.len()
+    };
+    if count <= 1 {
+        let (name, id) = if let Some(a) = t.artists.first() {
+            (a.name.as_str(), a.id.as_str())
+        } else {
+            (t.artist.as_str(), t.artist_id.as_str())
+        };
+        if name.is_empty() {
+            return;
+        }
+        let hovered = artist_is_hovered(app, id, kind);
+        g.text(
+            name,
+            font,
+            Rect::new(x, area.y, avail, area.h),
+            if hovered { theme::TEXT } else { base_col },
+            TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS,
+        );
+        if !id.is_empty() {
+            let (mw, _) = g.measure_text(name, font);
+            let w = ((mw.ceil() as i32) + s(2, dpi)).clamp(1, avail);
+            push_artist_hit(app, Rect::new(x, area.y, w, area.h), clip, id, kind, group);
+        }
+        return;
+    }
+    let chip_h = area.h.min(s(18, dpi)).max(s(12, dpi));
+    let cy = area.y + (area.h - chip_h) / 2;
+    let pad = s(7, dpi);
+    let gap = s(4, dpi);
+    let mut drew_any = false;
+    for a in &t.artists {
+        let name = a.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let remaining = area.right() - x;
+        if remaining <= gap {
+            break;
+        }
+        let (mw, _) = g.measure_text(name, font);
+        let ideal = (mw.ceil() as i32) + pad * 2;
+        let chip_w = if drew_any { ideal.min(remaining) } else { ideal.max(s(24, dpi)).min(remaining) };
+        if chip_w <= s(10, dpi) {
+            break;
+        }
+        let chip = Rect::new(x, cy, chip_w, chip_h);
+        let hovered = artist_is_hovered(app, &a.id, kind);
+        let rad = chip_h as f32 / 2.0;
+        g.fill_round(chip, rad, if hovered { theme::CARD_HOVER } else { theme::CARD });
+        if hovered {
+            g.stroke_round(chip, rad, theme::ACCENT, 1.0);
+        }
+        let tr = Rect::new(chip.x + pad, chip.y, (chip.w - pad * 2).max(0), chip.h);
+        g.text(
+            name,
+            font,
+            tr,
+            if hovered { theme::TEXT } else { base_col },
+            TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS,
+        );
+        if !a.id.is_empty() {
+            push_artist_hit(app, chip, clip, &a.id, kind, group);
+        }
+        drew_any = true;
+        x += chip_w + gap;
+        if chip_w >= remaining {
+            break;
+        }
+    }
+}
+
 /// One track row: number, title, artist, duration. Hit is clipped to `hit_clip`.
 #[allow(clippy::too_many_arguments)]
 fn paint_track_row(app: &mut App, g: &G, r: Rect, dpi: u32, index: usize, t: &api::Track, is_playing: bool, hit_clip: Rect, is_radio: bool) {
@@ -3689,27 +3830,62 @@ fn paint_track_row(app: &mut App, g: &G, r: Rect, dpi: u32, index: usize, t: &ap
         icons::draw_cached(g, Icon::Note, cr.inset(s(11, dpi)), theme::TEXT_DIM);
     }
     let tx = cr.right() + s(12, dpi);
-    let badge = if is_radio { radio_badge_width(g, dpi) + s(6, dpi) } else { 0 };
-    let tw = (r.right() - s(10, dpi) - dur_w - s(8, dpi) - tx - badge).max(0);
+    let dur_x = r.right() - s(10, dpi) - dur_w;
+    // Слот под сердечко слева от длительности: резервируем место, чтобы
+    // название не прыгало при наведении.
+    let like_slot = s(30, dpi);
+    let lr = s(26, dpi);
+    let like_rect = Rect::new(dur_x - like_slot + (like_slot - lr) / 2, r.y + (r.h - lr) / 2, lr, lr);
+    let text_right = dur_x - like_slot - s(6, dpi);
+    let badge_w = if is_radio { radio_badge_width(g, dpi) } else { 0 };
+    let badge_gap = if is_radio { s(6, dpi) } else { 0 };
+    let tw = (text_right - tx - badge_w - badge_gap).max(0);
     let title_col = if is_playing { theme::ACCENT } else { theme::TEXT };
     g.text(&t.title, &f_title, Rect::new(tx, r.y + s(7, dpi), tw, s(20, dpi)), title_col, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
-    let artist_rect = Rect::new(tx, r.y + s(28, dpi), tw, s(18, dpi));
-    let artist_arc = if t.artist_id.is_empty() { None } else { Some(app.intern_artist(&t.artist_id)) };
-    let artist_hover = artist_arc.is_some()
-        && app.hover_amt_group(&hit) > 0.0
-        && matches!(app.hover.as_ref(), Some(Hit::ArtistLink(id)) if Some(&**id) == artist_arc.as_deref());
-    let artist_col = if artist_hover { theme::TEXT } else { theme::TEXT_DIM };
-    g.text(&t.artist, &f_sub, artist_rect, artist_col, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
     let mut dbuf = [0u8; 16];
     let dur = if t.duration_ms > 0 { crate::fmt_time_buf(t.duration_ms, &mut dbuf) } else { "" };
-    g.text(dur, &f_sub, Rect::new(r.right() - s(10, dpi) - dur_w, r.y, dur_w, r.h), theme::TEXT_DIM, TextFlags::RIGHT | TextFlags::VCENTER);
+    g.text(dur, &f_sub, Rect::new(dur_x, r.y, dur_w, r.h), theme::TEXT_DIM, TextFlags::RIGHT | TextFlags::VCENTER);
     if is_radio {
-        paint_radio_badge(g, r.right() - s(10, dpi) - dur_w - s(8, dpi), r.y + r.h / 2, dpi);
+        paint_radio_badge(g, text_right, r.y + r.h / 2, dpi);
     }
     add_hit_grouped(app, r, hit_clip, hit, group);
     add_hit_grouped(app, cr, hit_clip, Hit::TrackCover { index }, group);
-    if let Some(aid) = artist_arc {
-        add_hit_grouped(app, artist_rect, hit_clip, Hit::ArtistLink(aid), group);
+    let artist_rect = Rect::new(tx, r.y + s(28, dpi), tw, s(18, dpi));
+    paint_artist_line(
+        app,
+        g,
+        dpi,
+        artist_rect,
+        hit_clip,
+        &f_sub,
+        t,
+        None,
+        Some(group),
+        ArtistHitKind::Row,
+        theme::TEXT_DIM,
+    );
+    // Сердечко как в Яндекс Музыке: появляется при наведении на строку,
+    // у лайкнутых видно всегда; клик только по самой кнопке.
+    let liked_now = app.liked.contains(&t.id);
+    let like_hit = Hit::TrackLike { index };
+    // Показываем сердечко сразу при входе курсора в строку (не ждём кадров
+    // затухания), чтобы хит зоны успели появиться к первому клику.
+    let row_hovered = app.hover_target.as_ref() == Some(&super::HoverTarget::Group(group));
+    if liked_now || amt > 0.001 || row_hovered {
+        let heart_hovered = app.hover.as_ref() == Some(&like_hit);
+        let pressed = app.pressed.as_ref() == Some(&like_hit);
+        if heart_hovered || pressed {
+            g.fill_round(like_rect, s(7, dpi) as f32, if pressed { theme::CARD_HOVER } else { theme::PANEL });
+        }
+        let heart_col = if liked_now {
+            if heart_hovered { theme::ACCENT_HOVER } else { theme::ACCENT }
+        } else if heart_hovered {
+            theme::TEXT
+        } else {
+            theme::LIKE_OFF
+        };
+        icons::draw_cached(g, Icon::Heart(liked_now), like_rect.inset(s(4, dpi)), heart_col);
+        add_hit_grouped(app, like_rect, hit_clip, like_hit, group);
     }
 }
 
@@ -6384,23 +6560,7 @@ fn paint_player(app: &mut App, g: &G, l: &Layout) {
     let f_sub = Font::new(sf(11, dpi), false);
     let title = cur.map(|t| t.title.as_str()).unwrap_or("Ничего не играет");
     let show_status = !app.status_text.is_empty();
-    let mut radio_buf = StackStr::new();
-    if !show_status && cur_is_radio {
-        if let Some(t) = cur {
-            radio_buf.push_str("Моя волна · ");
-            radio_buf.push_str(&t.artist);
-        }
-    }
     let sub_col = if show_status && app.status_text.starts_with("Ошибка") { theme::ERROR } else { theme::TEXT_DIM };
-    let sub: &str = if show_status {
-        app.status_text.as_str()
-    } else if cur_is_radio {
-        radio_buf.as_str()
-    } else if let Some(t) = cur {
-        t.artist.as_str()
-    } else {
-        "YandexMusic(Rust)"
-    };
     let playing_now = app.audio_playing && !app.paused;
     // Translucent audio-reactive line wave as the player bar background:
     // drawn behind the track text and controls, in front of the cover.
@@ -6426,23 +6586,27 @@ fn paint_player(app: &mut App, g: &G, l: &Layout) {
         eq_bars(g, Rect::new(info_x + info_w - s(20, dpi), p.y + s(18, dpi), s(20, dpi), s(20, dpi)), dpi, now_ms(), s(12, dpi), theme::ACCENT);
     }
     let sub_rect = Rect::new(info_x, p.y + s(38, dpi), info_w, s(18, dpi));
-    g.text(sub, &f_sub, sub_rect, sub_col, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
-    // Artist name opens the artist page when the subtitle is the real artist
-    // (not an error/status line).
-    if !show_status {
-        if let Some(t) = cur {
-            if !t.artist_id.is_empty() {
-                let hovered = matches!(
-                    app.hover.as_ref(),
-                    Some(Hit::PlayerArtist(id)) if &**id == t.artist_id.as_str()
-                );
-                if hovered {
-                    g.text(sub, &f_sub, sub_rect, theme::TEXT, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
-                }
-                let aid = app.intern_artist(&t.artist_id);
-                app.hits.add(sub_rect, Hit::PlayerArtist(aid));
-            }
-        }
+    if show_status {
+        g.text(app.status_text.as_str(), &f_sub, sub_rect, sub_col, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
+    } else if let Some(t) = cur {
+        let prefix = if cur_is_radio { Some("Моя волна · ") } else { None };
+        // Подпись исполнителей: один артист — кликабельный текст, несколько —
+        // отдельные плашки, каждая ведёт на своего исполнителя.
+        paint_artist_line(
+            app,
+            g,
+            dpi,
+            sub_rect,
+            p,
+            &f_sub,
+            t,
+            prefix,
+            None,
+            ArtistHitKind::Player,
+            theme::TEXT_DIM,
+        );
+    } else {
+        g.text("YandexMusic(Rust)", &f_sub, sub_rect, theme::TEXT_DIM, TextFlags::LEFT | TextFlags::VCENTER | TextFlags::ELLIPSIS);
     }
 
     let liked_now = cur.map(|t| app.liked.contains(&t.id)).unwrap_or(false);

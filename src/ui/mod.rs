@@ -1963,6 +1963,11 @@ impl App {
                 }
                 self.open_vinyl(src);
             }
+            H::TrackLike { index } => {
+                if let Some(t) = self.rows.get(index).cloned() {
+                    self.toggle_like(&t);
+                }
+            }
             H::VinylOpen => {
                 let l = self.current_layout();
                 self.open_vinyl(l.player_cover);
@@ -11390,6 +11395,7 @@ mod tests {
                     artist_id: artist_id.to_string(),
                     cover_uri: String::new(),
                     lyrics_available: false,
+                    artists: Vec::new(),
                 },
             );
             order.push(id.to_string());
@@ -11418,6 +11424,7 @@ mod tests {
                     artist_id: format!("{}", 100 + i),
                     cover_uri: String::new(),
                     lyrics_available: false,
+                    artists: Vec::new(),
                 },
             );
             many_order.push(id);
@@ -11468,6 +11475,7 @@ mod tests {
                     artist_id: String::new(),
                     cover_uri: String::new(),
                     lyrics_available: false,
+                    artists: Vec::new(),
                 })
                 .collect()
         };

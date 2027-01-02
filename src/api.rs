@@ -5,6 +5,13 @@ use serde_json::Value;
 
 pub const BASE: &str = "https://api.music.yandex.net";
 
+/// Исполнитель трека: имя для показа и id для перехода на страницу артиста.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TrackArtist {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Track {
     pub id: String,
@@ -16,6 +23,9 @@ pub struct Track {
     pub artist_id: String,
     pub cover_uri: String,
     pub lyrics_available: bool,
+    /// Все исполнители трека по порядку; `artist`/`artist_id` остаются
+    /// строкой для показа и id первого артиста для совместимости.
+    pub artists: Vec<TrackArtist>,
 }
 
 impl Track {
@@ -114,16 +124,23 @@ fn non_empty(a: String, b: String) -> String {
 }
 
 fn parse_track(v: &Value) -> Track {
-    let artists: Vec<String> = v
+    let artist_list: Vec<TrackArtist> = v
         .get("artists")
         .and_then(|a| a.as_array())
         .map(|arr| {
             arr.iter()
-                .map(|a| str_of(a, "name"))
-                .filter(|s| !s.is_empty())
+                .filter_map(|a| {
+                    let name = str_of(a, "name");
+                    if name.is_empty() {
+                        None
+                    } else {
+                        Some(TrackArtist { id: str_of(a, "id"), name })
+                    }
+                })
                 .collect()
         })
         .unwrap_or_default();
+    let artists: Vec<String> = artist_list.iter().map(|a| a.name.clone()).collect();
     let first_artist = v
         .get("artists")
         .and_then(|a| a.as_array())
@@ -156,6 +173,7 @@ fn parse_track(v: &Value) -> Track {
         artist_id,
         cover_uri,
         lyrics_available,
+        artists: artist_list,
     }
 }
 
@@ -860,6 +878,11 @@ pub fn tracks_by_ids(token: &str, ids: &[String]) -> Result<Vec<Track>, String> 
 
 /// Serialize a track for the local likes cache.
 pub fn track_to_json(t: &Track) -> Value {
+    let artists: Vec<Value> = t
+        .artists
+        .iter()
+        .map(|a| serde_json::json!({"id": a.id, "name": a.name}))
+        .collect();
     serde_json::json!({
         "id": t.id,
         "title": t.title,
@@ -870,27 +893,63 @@ pub fn track_to_json(t: &Track) -> Value {
         "artist_id": t.artist_id,
         "cover_uri": t.cover_uri,
         "lyrics_available": t.lyrics_available,
+        "artists": artists,
     })
 }
 
-/// Parse tracks saved by `track_to_json`.
+/// Parse tracks saved by `track_to_json`. Старые кэши без `artists`
+/// восстанавливают список из строки `artist` (id известен только первому).
 pub fn tracks_from_json(v: &Value) -> Vec<Track> {
     v.as_array()
         .map(|arr| {
             arr.iter()
-                .map(|x| Track {
-                    id: str_of(x, "id"),
-                    title: str_of(x, "title"),
-                    artist: str_of(x, "artist"),
-                    album: str_of(x, "album"),
-                    duration_ms: u64_of(x, "duration_ms"),
-                    album_id: str_of(x, "album_id"),
-                    artist_id: str_of(x, "artist_id"),
-                    cover_uri: str_of(x, "cover_uri"),
-                    lyrics_available: x
-                        .get("lyrics_available")
-                        .and_then(|b| b.as_bool())
-                        .unwrap_or(false),
+                .map(|x| {
+                    let artist = str_of(x, "artist");
+                    let artist_id = str_of(x, "artist_id");
+                    let has_artists_key = x.get("artists").is_some();
+                    let mut artists: Vec<TrackArtist> = x
+                        .get("artists")
+                        .and_then(|a| a.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|a| {
+                                    let name = str_of(a, "name");
+                                    if name.is_empty() {
+                                        None
+                                    } else {
+                                        Some(TrackArtist { id: str_of(a, "id"), name })
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if artists.is_empty() && !has_artists_key && !artist.is_empty() {
+                        artists = artist
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .enumerate()
+                            .map(|(i, name)| TrackArtist {
+                                id: if i == 0 { artist_id.clone() } else { String::new() },
+                                name: name.to_string(),
+                            })
+                            .collect();
+                    }
+                    Track {
+                        id: str_of(x, "id"),
+                        title: str_of(x, "title"),
+                        artist,
+                        album: str_of(x, "album"),
+                        duration_ms: u64_of(x, "duration_ms"),
+                        album_id: str_of(x, "album_id"),
+                        artist_id,
+                        cover_uri: str_of(x, "cover_uri"),
+                        lyrics_available: x
+                            .get("lyrics_available")
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false),
+                        artists,
+                    }
                 })
                 .collect()
         })
@@ -1315,6 +1374,10 @@ mod tests {
         let t = parse_track(&v);
         assert_eq!((t.id.as_str(), t.title.as_str(), t.duration_ms), ("123", "Song", 215000));
         assert_eq!((t.artist.as_str(), t.artist_id.as_str()), ("A, B", "7"));
+        assert_eq!(t.artists, vec![
+            TrackArtist { id: "7".into(), name: "A".into() },
+            TrackArtist { id: "8".into(), name: "B".into() },
+        ]);
         assert_eq!((t.album.as_str(), t.album_id.as_str()), ("Alb", "55"));
         assert_eq!(t.cover_uri, "avatars.yandex.net/get-music-content/1/%%");
         assert!(t.lyrics_available);
@@ -1322,13 +1385,24 @@ mod tests {
 
     #[test]
     fn track_json_roundtrip_and_old_format() {
-        let t = Track { id: "1".into(), title: "T".into(), artist: "A".into(), album: "Al".into(),
+        let t = Track { id: "1".into(), title: "T".into(), artist: "A, B".into(), album: "Al".into(),
             duration_ms: 1000, album_id: "9".into(), artist_id: "8".into(),
-            cover_uri: "c/%%".into(), lyrics_available: true };
+            cover_uri: "c/%%".into(), lyrics_available: true,
+            artists: vec![
+                TrackArtist { id: "8".into(), name: "A".into() },
+                TrackArtist { id: "12".into(), name: "B".into() },
+            ] };
         assert_eq!(tracks_from_json(&json!([track_to_json(&t)])), vec![t]);
         let old = json!([{"id":"2","title":"O","artist":"X","album":"Y","duration_ms":5}]);
         let o = &tracks_from_json(&old)[0];
         assert_eq!((o.id.as_str(), o.album_id.as_str(), o.cover_uri.as_str(), o.lyrics_available), ("2", "", "", false));
+        assert_eq!(o.artists, vec![TrackArtist { id: String::new(), name: "X".into() }]);
+        let legacy_multi = json!([{"id":"3","title":"M","artist":"First, Second","artist_id":"41"}]);
+        let m = &tracks_from_json(&legacy_multi)[0];
+        assert_eq!(m.artists, vec![
+            TrackArtist { id: "41".into(), name: "First".into() },
+            TrackArtist { id: String::new(), name: "Second".into() },
+        ]);
     }
 
     #[test]

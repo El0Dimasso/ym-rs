@@ -793,6 +793,8 @@ pub enum Hit {
     VolumeBar,
     TrackRow { index: usize },
     TrackCover { index: usize },
+    /// Сердечко в строке трека: появляется при наведении (лайк как в Яндекс Музыке).
+    TrackLike { index: usize },
     PlayerArtist(std::sync::Arc<str>),
     VinylOpen,
     VinylClose,
@@ -963,7 +965,9 @@ impl Hit {
     /// Logical hover parent for this hit; `None` when the hit hovers alone.
     pub fn hover_group(&self) -> Option<HoverGroup> {
         match self {
-            Hit::TrackRow { index } | Hit::TrackCover { index } => Some(HoverGroup::TrackRow(*index)),
+            Hit::TrackRow { index } | Hit::TrackCover { index } | Hit::TrackLike { index } => {
+                Some(HoverGroup::TrackRow(*index))
+            }
             Hit::Card { shelf, item } | Hit::CardPlay { shelf, item } => {
                 Some(HoverGroup::Card { shelf: *shelf, item: *item })
             }
@@ -1273,6 +1277,10 @@ mod tests {
         // Even without an explicit group the hit's own parent mapping applies.
         assert_eq!(HoverTarget::new(&row(3), None), HoverTarget::new(&cover(3), None));
         assert_eq!(HoverTarget::new(&row(3), None), row3);
+        assert_eq!(
+            HoverTarget::new(&Hit::TrackLike { index: 3 }, None),
+            HoverTarget::Group(HoverGroup::TrackRow(3))
+        );
 
         let artist = |g| {
             HoverTarget::new(&Hit::ArtistLink("x".into()), Some(HoverGroup::TrackRow(g)))
@@ -1312,6 +1320,7 @@ mod tests {
         let content = [
             Hit::TrackRow { index: 0 },
             Hit::TrackCover { index: 0 },
+            Hit::TrackLike { index: 0 },
             Hit::ArtistLink("x".into()),
             Hit::Card { shelf: 0, item: 0 },
             Hit::CardPlay { shelf: 0, item: 0 },

@@ -252,6 +252,7 @@ mod tests {
             artist_id: String::new(),
             cover_uri: String::new(),
             lyrics_available: false,
+            artists: Vec::new(),
         }
     }
 
