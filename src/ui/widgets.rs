@@ -21,6 +21,8 @@ pub struct Layout {
     pub gear: Rect,
     pub player_cover: Rect,
     pub player_like: Rect,
+    /// «Не нравится» — у самого правого края панели, противоположно сердцу.
+    pub player_dislike: Rect,
     pub player_prev: Rect,
     pub player_play: Rect,
     pub player_next: Rect,
@@ -82,9 +84,12 @@ pub fn layout_with_sidebar(w: i32, h: i32, dpi: u32, sidebar_px: i32) -> Layout 
     tx += btn + gap;
     let player_repeat = Rect::new(tx, y32, btn, btn);
 
-    // Right cluster: volume bar, volume icon, queue, lyrics.
+    // Right cluster: dislike at the far edge, then volume bar, volume icon,
+    // queue, lyrics and mini. Dislike is opposite the heart so it cannot be
+    // pressed by accident.
     let vol_w = s(80, dpi);
-    let vol_x = player.right() - s(16, dpi) - vol_w;
+    let player_dislike = Rect::new(player.right() - s(16, dpi) - btn, y32, btn, btn);
+    let vol_x = player_dislike.x - s(14, dpi) - vol_w;
     let player_vol = Rect::new(vol_x, cy - s(10, dpi), vol_w, s(20, dpi));
     let vol_icon_x = vol_x - s(6, dpi) - s(24, dpi);
     let player_queue = Rect::new(vol_icon_x - s(18, dpi) - btn, y32, btn, btn);
@@ -108,6 +113,7 @@ pub fn layout_with_sidebar(w: i32, h: i32, dpi: u32, sidebar_px: i32) -> Layout 
         gear,
         player_cover,
         player_like,
+        player_dislike,
         player_prev,
         player_play,
         player_next,
@@ -786,6 +792,7 @@ pub enum Hit {
     Shuffle,
     Repeat,
     Like,
+    Dislike,
     QueueBtn,
     LyricsBtn,
     MiniToggle,
@@ -1026,8 +1033,8 @@ pub fn is_player_hit(h: &Hit) -> bool {
     matches!(
         h,
         Hit::PlayPause | Hit::Prev | Hit::Next | Hit::Shuffle | Hit::Repeat | Hit::Like
-            | Hit::QueueBtn | Hit::LyricsBtn | Hit::MiniToggle | Hit::SeekBar | Hit::VolumeBar
-            | Hit::VinylOpen | Hit::PlayerArtist(_)
+            | Hit::Dislike | Hit::QueueBtn | Hit::LyricsBtn | Hit::MiniToggle | Hit::SeekBar
+            | Hit::VolumeBar | Hit::VinylOpen | Hit::PlayerArtist(_)
     )
 }
 
@@ -1113,9 +1120,35 @@ mod tests {
         let sk = l.player_seek;
         assert!(sk.x >= p.x && sk.y >= p.y && sk.right() <= p.right() && sk.bottom() <= p.bottom());
         assert!(sk.w > 200, "seek bar must span the player: {sk:?}");
-        for b in [l.back, l.fwd, l.gear, l.player_like, l.player_prev, l.player_play, l.player_next, l.player_shuffle, l.player_repeat, l.player_queue, l.player_lyrics, l.player_mini, l.player_vol, l.player_cover] {
+        for b in [l.back, l.fwd, l.gear, l.player_like, l.player_dislike, l.player_prev, l.player_play, l.player_next, l.player_shuffle, l.player_repeat, l.player_queue, l.player_lyrics, l.player_mini, l.player_vol, l.player_cover] {
             assert!(b.w > 0 && b.h > 0, "zero-sized zone: {b:?}");
         }
+    }
+
+    #[test]
+    fn player_dislike_is_opposite_like_and_does_not_overlap() {
+        let l = layout(1400, 900, 96);
+        assert_eq!(l.player_dislike.right(), l.player.right() - s(16, 96));
+        assert!(l.player_dislike.x >= l.player_like.right() + s(400, 96));
+        let cluster = [l.player_mini, l.player_lyrics, l.player_queue, l.player_vol, l.player_dislike];
+        for (i, a) in cluster.iter().enumerate() {
+            assert!(a.x >= l.player_repeat.right(), "cluster overlaps transport: {a:?}");
+            for b in &cluster[i + 1..] {
+                let overlap = a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+                assert!(!overlap, "cluster buttons overlap: {a:?} {b:?}");
+            }
+        }
+        for dpi in [96u32, 120, 144] {
+            let l = layout(1180 * dpi as i32 / 96, 760 * dpi as i32 / 96, dpi);
+            assert!(l.player_mini.x >= l.player_repeat.right(), "dpi {dpi}");
+            assert!(l.player_vol.right() <= l.player_dislike.x, "dpi {dpi}");
+            let btn = s(32, dpi);
+            for b in [l.player_dislike, l.player_queue, l.player_lyrics, l.player_mini, l.player_like] {
+                assert_eq!((b.w, b.h), (btn, btn), "dpi {dpi}: {b:?}");
+            }
+        }
+        let min = layout(980, 620, 96);
+        assert!(min.player_mini.x >= min.player_repeat.right(), "min window overlap");
     }
 
     #[test]
@@ -1169,10 +1202,12 @@ mod tests {
         hits.add(Rect::new(0, 0, 10, 10), Hit::SeekBar);
         hits.add(Rect::new(0, 0, 10, 10), Hit::QueueRow { index: 0 });
         hits.add(Rect::new(0, 0, 10, 10), Hit::Like);
+        hits.add(Rect::new(0, 0, 10, 10), Hit::Dislike);
         hits.retain(|h| !is_player_hit(h));
         let left: Vec<_> = hits.0.iter().map(|h| h.hit.clone()).collect();
         assert_eq!(left, vec![Hit::TrackRow { index: 3 }, Hit::QueueRow { index: 0 }]);
         assert!(is_player_hit(&Hit::VolumeBar));
+        assert!(is_player_hit(&Hit::Dislike));
         assert!(!is_player_hit(&Hit::Gear));
         assert!(!is_player_hit(&Hit::QueueClose));
     }
@@ -1344,6 +1379,7 @@ mod tests {
             Hit::Shuffle,
             Hit::Repeat,
             Hit::Like,
+            Hit::Dislike,
             Hit::SeekBar,
             Hit::VolumeBar,
             Hit::PlayerArtist("x".into()),

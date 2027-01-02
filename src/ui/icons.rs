@@ -16,6 +16,7 @@ pub enum Icon {
     RepeatOne,
     RepeatOff,
     Heart(bool),
+    ThumbDown,
     Volume,
     Queue,
     Lyrics,
@@ -220,6 +221,14 @@ pub fn draw(g: &G, icon: Icon, rect: Rect, argb: u32) {
                 ],
                 argb,
             );
+        }
+        Icon::ThumbDown => {
+            let rad = 0.10 * w.min(h);
+            // Манжета слева, кулак и палец справа, загнутый вниз.
+            g.fill_round(r(x + 0.08 * w, y + 0.25 * h, 0.11 * w, 0.34 * h), 0.035 * w, argb);
+            g.fill_round(r(x + 0.20 * w, y + 0.20 * h, 0.42 * w, 0.36 * h), 0.12 * w, argb);
+            g.fill_round(r(x + 0.48 * w, y + 0.32 * h, 0.30 * w, 0.20 * h), 0.09 * w, argb);
+            g.fill_round(r(x + 0.60 * w, y + 0.38 * h, 0.20 * w, 0.48 * h), rad, argb);
         }
         Icon::Volume => {
             g.fill_poly(

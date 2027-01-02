@@ -69,6 +69,15 @@ pub enum NetCmd {
     LikedIds { uid: String, reload_view: bool, sync: bool, seq: u64 },
     TracksByIds { ids: Vec<String> },
     ToggleLike { uid: String, track: api::Track, on: bool },
+    /// Дизлайк трека из волны: добавляет трек в «Не нравится» профиля и
+    /// (если есть rotor-сессия) шлёт событие `dislike` в её фидбэк.
+    Dislike {
+        uid: String,
+        track: api::Track,
+        session_id: Option<String>,
+        batch_id: Option<String>,
+        played_seconds: f64,
+    },
     WaveBatch { station: String, queue_id: String, batch_id: Option<String>, gen: u64 },
     Landing,
     Feed,
@@ -101,6 +110,7 @@ pub enum NetEvent {
     LikedIds { result: Result<Vec<String>, String>, reload_view: bool, sync: bool, seq: u64 },
     Tracks { ids: Vec<String>, result: Result<Vec<api::Track>, String> },
     LikeToggled { track_id: String, on: bool, result: Result<(), String> },
+    DislikeDone { track_id: String, result: Result<(), String> },
     WaveBatch { station: String, queue_id: String, gen: u64, batch_id_sent: Option<String>, result: Result<api::WaveBatch, String> },
     Landing(Result<Vec<api::Shelf>, String>),
     Feed(Result<Vec<api::Shelf>, String>),
@@ -148,6 +158,10 @@ fn offline_event(cmd: &NetCmd) -> NetEvent {
         NetCmd::ToggleLike { track, on, .. } => NetEvent::LikeToggled {
             track_id: track.id.clone(),
             on: *on,
+            result: offline_res(),
+        },
+        NetCmd::Dislike { track, .. } => NetEvent::DislikeDone {
+            track_id: track.id.clone(),
             result: offline_res(),
         },
         NetCmd::WaveBatch { station, queue_id, batch_id, gen } => NetEvent::WaveBatch {
@@ -219,6 +233,28 @@ pub fn execute(token: &str, cmd: &NetCmd) -> Vec<NetEvent> {
                 api::unlike_track(token, uid, &track.id)
             },
         }],
+        NetCmd::Dislike { uid, track, session_id, batch_id, played_seconds } => {
+            let dislike = api::dislike_track(token, uid, &track.id);
+            let feedback = match (dislike.as_ref(), session_id.as_deref()) {
+                (Ok(()), Some(sid)) if !sid.is_empty() => api::rotor_feedback_dislike(
+                    token,
+                    sid,
+                    &track.id,
+                    &track.album_id,
+                    *played_seconds,
+                    batch_id.as_deref(),
+                ),
+                _ => Ok(()),
+            };
+            let result = match (dislike, feedback) {
+                (Err(e), _) => Err(e),
+                (Ok(()), Err(e)) => Err(format!(
+                    "трек убран из волны, но отметка «не нравится» не дошла до Яндекса: {e}"
+                )),
+                (Ok(()), Ok(())) => Ok(()),
+            };
+            vec![NetEvent::DislikeDone { track_id: track.id.clone(), result }]
+        }
         NetCmd::WaveBatch { station, queue_id, batch_id, gen } => vec![NetEvent::WaveBatch {
             station: station.clone(),
             queue_id: queue_id.clone(),
@@ -420,7 +456,15 @@ mod tests {
         let m = execute("tok", &NetCmd::VibeSessionNew { seeds: vec!["user:onyourwave".into()], gen: 12 });
         let n = execute("tok", &NetCmd::VibeSessionTracks { radio_session_id: "s".into(), queue: vec![], gen: 13 });
         let o = execute("tok", &NetCmd::BuildMixes { gen: 14 });
+        let p = execute("tok", &NetCmd::Dislike {
+            uid: "1".into(),
+            track: api::Track { id: "t1".into(), ..Default::default() },
+            session_id: Some("s".into()),
+            batch_id: Some("b".into()),
+            played_seconds: 12.5,
+        });
         std::env::remove_var("YM_RS_OFFLINE");
+        assert!(matches!(p.as_slice(), [NetEvent::DislikeDone { track_id, result: Err(m) }] if track_id == "t1" && m.contains("офлайн")));
         assert!(matches!(o.as_slice(), [NetEvent::MixesReady { gen: 14, result: Err(m) }] if m.contains("офлайн")));
         assert!(matches!(m.as_slice(), [NetEvent::VibeSession { gen: 12, result: Err(_) }]));
         assert!(matches!(n.as_slice(), [NetEvent::VibeSession { gen: 13, result: Err(_) }]));

@@ -626,6 +626,83 @@ pub fn unlike_track(token: &str, uid: &str, track_id: &str) -> Result<(), String
     Ok(())
 }
 
+/// Добавляет трек в профиль пользователя «Не нравится».
+pub fn dislike_track(token: &str, uid: &str, track_id: &str) -> Result<(), String> {
+    let body = format!("track-ids={}", percent_encode(track_id));
+    post_form(
+        token,
+        &format!("{BASE}/users/{uid}/dislikes/tracks/add-multiple"),
+        &body,
+    )?;
+    Ok(())
+}
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Unix-секунды → `YYYY-MM-DDTHH:MM:SS.mmmZ` (UTC).
+pub fn iso8601_utc(ts: u64) -> String {
+    let days = (ts / 86_400) as i64;
+    let rem = ts % 86_400;
+    // Howard Hinnant, civil_from_days.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 }.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    format!("{year:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}.000Z")
+}
+
+/// Событие `dislike` в фидбэк rotor-сессии, чтобы волна не повторяла трек.
+pub fn rotor_feedback_dislike(
+    token: &str,
+    radio_session_id: &str,
+    track_id: &str,
+    album_id: &str,
+    total_played_seconds: f64,
+    batch_id: Option<&str>,
+) -> Result<(), String> {
+    let track_key = if album_id.is_empty() {
+        track_id.to_string()
+    } else {
+        format!("{track_id}:{album_id}")
+    };
+    let mut event = serde_json::Map::new();
+    event.insert("type".into(), serde_json::json!("dislike"));
+    event.insert(
+        "timestamp".into(),
+        serde_json::json!(iso8601_utc(now_unix_secs())),
+    );
+    event.insert("trackId".into(), serde_json::json!(track_key));
+    event.insert(
+        "totalPlayedSeconds".into(),
+        serde_json::json!(total_played_seconds.max(0.0)),
+    );
+    let mut body = serde_json::Map::new();
+    body.insert("event".into(), serde_json::Value::Object(event));
+    if let Some(b) = batch_id.filter(|b| !b.is_empty()) {
+        body.insert("batchId".into(), serde_json::json!(b));
+    }
+    let url = format!(
+        "{BASE}/rotor/session/{}/feedback",
+        percent_encode(radio_session_id)
+    );
+    post_json(token, &url, &serde_json::Value::Object(body).to_string())?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Публичное чтение чужой библиотеки (без токена) и перенос в свой аккаунт
 // ---------------------------------------------------------------------------
@@ -1631,5 +1708,14 @@ mod tests {
             Some("JSON parse error: Cannot deserialize value of type `java.lang.String` from Object value (token `JsonToken.START_OBJECT`)")
         );
         assert_eq!(error_message("<html>oops</html>"), None);
+    }
+
+    #[test]
+    fn iso8601_utc_formats_timestamps() {
+        assert_eq!(iso8601_utc(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso8601_utc(1_767_225_599), "2025-12-31T23:59:59.000Z");
+        assert_eq!(iso8601_utc(1_767_225_600), "2026-01-01T00:00:00.000Z");
+        assert_eq!(iso8601_utc(1_773_932_400), "2026-03-19T15:00:00.000Z");
+        assert_eq!(iso8601_utc(1_709_164_800), "2024-02-29T00:00:00.000Z");
     }
 }

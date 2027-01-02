@@ -6616,6 +6616,13 @@ fn paint_player(app: &mut App, g: &G, l: &Layout) {
         .map(|(_, at)| anim::like_pulse_scale(at.elapsed().as_secs_f32() * 1000.0))
         .unwrap_or(1.0);
     icon_button_scaled(app, g, l.player_like, Icon::Heart(liked_now), Hit::Like, like_col, dpi, like_scale);
+    // «Не нравится» — только для волны: убирает трек из волны и включает следующий.
+    let wave_now = queue.as_ref().map(|q| q.is_wave()).unwrap_or(false)
+        && cur.is_some()
+        && !crate::is_spotify_profile();
+    if wave_now {
+        icon_button(app, g, l.player_dislike, Icon::ThumbDown, Hit::Dislike, theme::TEXT_DIM, dpi);
+    }
     let shuffle_on = queue.as_ref().map(|q| q.shuffle).unwrap_or(false);
     let shuf_col = if shuffle_on { theme::ACCENT } else { theme::TEXT_DIM };
     icon_button(app, g, l.player_shuffle, Icon::Shuffle, Hit::Shuffle, shuf_col, dpi);

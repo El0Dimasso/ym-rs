@@ -2075,6 +2075,7 @@ impl App {
             H::VibeArrow(dir) => self.vibe_scroll_by(dir),
             H::VibeOpenSettings => self.go(View::Settings),
             H::Like => self.toggle_like_current(),
+            H::Dislike => self.dislike_current(),
             H::QueueBtn => self.toggle_queue(),
             H::LyricsBtn => {
                 if let Some(t) = self.current_track() {
@@ -2748,6 +2749,74 @@ impl App {
         if let Some(t) = self.queue.as_ref().and_then(|q| q.current()).cloned() {
             self.toggle_like(&t);
         }
+    }
+
+    /// «Не нравится» для текущего трека волны: убирает его из очереди волны,
+    /// сразу включает следующий и отправляет дизлайк в Яндекс (+ фидбэк сессии).
+    pub fn dislike_current(&mut self) {
+        if crate::is_spotify_profile() {
+            return;
+        }
+        let Some(q) = self.queue.as_ref() else { return };
+        if !q.is_wave() {
+            return;
+        }
+        let Some(track) = q.current().cloned() else { return };
+        let played_seconds = self.display_position_ms() as f64 / 1000.0;
+        let is_vibe = matches!(q.source, Source::Vibe(_));
+        let (session_id, batch_id) = if is_vibe {
+            (self.vibe_session.clone(), self.vibe_state.batch_id.clone())
+        } else {
+            (self.wave_session.clone(), self.wave.batch_id.clone())
+        };
+        // 1. Локально и сразу: убираем трек из очереди волны и переходим к следующему.
+        let next = self.queue.as_mut().map(|q| q.remove_current()).unwrap_or(NextAction::Stop);
+        match next {
+            NextAction::Play(idx) => self.start_at(idx),
+            NextAction::WaveNeedBatch => {
+                // Убрали последний трек волны: звук снимаем сразу, следующую порцию
+                // дозапрашиваем; Extend сам запустит её первый трек (см. drained).
+                self.stop_playback();
+                self.extend_active_wave(true);
+            }
+            NextAction::Stop => self.stop_playback(),
+        }
+        // 2. Списки и снимки.
+        if self.view == View::Wave {
+            self.refresh_rows();
+        }
+        self.prefetch_upcoming();
+        self.maybe_extend_wave();
+        if is_vibe {
+            self.sync_vibe_snapshot();
+        }
+        self.persist_snapshot();
+        // 3. «Нравится» и «Не нравится» не должны стоять одновременно.
+        if self.liked.contains(&track.id) {
+            self.toggle_like(&track);
+        }
+        // 4. Серверу: дизлайк в профиль и (если есть сессия) фидбэк волны.
+        if !self.uid.is_empty() && !self.token.trim().is_empty() {
+            self.tx_net.submit(net::NetCmd::Dislike {
+                uid: self.uid.clone(),
+                track: track.clone(),
+                session_id,
+                batch_id,
+                played_seconds,
+            });
+        }
+    }
+
+    /// После дозаправки исчерпанной волны `pos` уже указывает на первый новый
+    /// трек, поэтому его запускаем напрямую (next его бы перескочил).
+    fn advance_after_wave_extend(&mut self, drained: bool) {
+        if drained {
+            if let Some(idx) = self.queue.as_ref().and_then(|q| q.current_item_index()) {
+                self.start_at(idx);
+                return;
+            }
+        }
+        self.advance_auto();
     }
 
     // -- Plan B: data screens (Home, Search, Collection, Album, Artist) ------
@@ -5558,6 +5627,15 @@ impl App {
             self.position_at = Some(Instant::now());
             self.paused = false;
             let _ = self.tx_audio.send(AudioCmd::Resume);
+        } else if self
+            .queue
+            .as_ref()
+            .map(|q| q.is_wave() && q.current_pos().is_none())
+            .unwrap_or(false)
+        {
+            // Очередь волны исчерпана удалением: дозапрашиваем порцию заново,
+            // а не перезапускаем волну с первого трека.
+            self.extend_active_wave(true);
         } else if let Some(q) = self.queue.as_ref() {
             let idx = q.current_item_index().unwrap_or(0);
             self.start_at(idx);
@@ -6928,7 +7006,7 @@ impl App {
             }
             WaveWait::VibeExtend | WaveWait::WaveExtend => {
                 let wave_ctx = matches!((&self.queue, &self.queue_ctx), (Some(_), Some(View::Wave)));
-                if !wave_ctx || !self.want_playing {
+                if !wave_ctx || (!self.want_playing && self.playing_item.is_some()) {
                     return;
                 }
                 self.extend_active_wave(self.playing_item.is_none());
@@ -7097,6 +7175,7 @@ impl App {
                 if !batch.radio_session_id.is_empty() {
                     self.vibe_session = Some(batch.radio_session_id.clone());
                 }
+                self.vibe_state.remember_batch(&batch.batch_id);
                 if batch.unknown_session {
                     // The server forgot the session (only the latest one lives):
                     // drop it so the next request opens a fresh session.
@@ -7164,6 +7243,11 @@ impl App {
                         let requests = tries.saturating_add(1);
                         match wave_round_step(collected.len(), requests, WAVE_EXTEND_TARGET, WAVE_EXTEND_MAX_REQUESTS, stage, WAVE_MAX_STAGE) {
                             RoundStep::Finish => {
+                                let drained = self
+                                    .queue
+                                    .as_ref()
+                                    .map(|q| q.current_pos().is_none())
+                                    .unwrap_or(false);
                                 if let Some(q) = self.queue.as_mut() {
                                     q.append(collected);
                                     self.rows = q.items.clone();
@@ -7175,7 +7259,7 @@ impl App {
                                 let advance = self.wave_extend_advance;
                                 self.wave_extend_advance = false;
                                 if advance {
-                                    self.advance_auto();
+                                    self.advance_after_wave_extend(drained);
                                 } else {
                                     self.maybe_extend_wave();
                                 }
@@ -7520,6 +7604,11 @@ impl App {
                     self.status_text = format!("Ошибка: {e}");
                 }
             }
+            N::DislikeDone { track_id: _, result } => {
+                if let Err(e) = result {
+                    self.status_text = format!("Ошибка: {e}");
+                }
+            }
             N::WaveBatch { .. } => {} // legacy: waves no longer use the station endpoint
             N::AiWavePlan { gen, result } => self.on_ai_plan(gen, result),
             N::VibeSession { gen, result } => {
@@ -7712,6 +7801,7 @@ impl App {
                 if !batch.radio_session_id.is_empty() {
                     self.wave_session = Some(batch.radio_session_id.clone());
                 }
+                self.wave.remember_batch(&batch.batch_id);
                 if batch.unknown_session {
                     self.wave_session = None;
                     self.wave_queue.clear();
@@ -7774,6 +7864,11 @@ impl App {
                         let requests = tries.saturating_add(1);
                         match wave_round_step(collected.len(), requests, WAVE_EXTEND_TARGET, WAVE_EXTEND_MAX_REQUESTS, stage, WAVE_MAX_STAGE) {
                             RoundStep::Finish => {
+                                let drained = self
+                                    .queue
+                                    .as_ref()
+                                    .map(|q| q.current_pos().is_none())
+                                    .unwrap_or(false);
                                 if let Some(q) = self.queue.as_mut() {
                                     q.append(collected);
                                     self.rows = q.items.clone();
@@ -7783,7 +7878,7 @@ impl App {
                                 let advance = self.wave_extend_advance;
                                 self.wave_extend_advance = false;
                                 if advance {
-                                    self.advance_auto();
+                                    self.advance_after_wave_extend(drained);
                                 } else {
                                     self.maybe_extend_wave();
                                 }

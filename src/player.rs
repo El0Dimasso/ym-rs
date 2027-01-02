@@ -285,6 +285,50 @@ impl Queue {
         }
         true
     }
+
+    /// Убирает текущий трек из очереди («Не нравится» в волне) и сообщает,
+    /// что делать дальше. `Repeat::One` игнорируется — убранный трек не должен
+    /// зазвучать снова. Если впереди остались треки, следующий становится
+    /// текущим на той же позиции `pos`; если очередь опустела/кончилась —
+    /// для волны `WaveNeedBatch`, для остальных источников `Stop`.
+    pub fn remove_current(&mut self) -> NextAction {
+        let Some(&item_idx) = self.order.get(self.pos) else {
+            return if self.is_wave() {
+                NextAction::WaveNeedBatch
+            } else {
+                NextAction::Stop
+            };
+        };
+        let pos = self.pos;
+        self.order.remove(pos);
+        // history хранит позиции в order: убираем ссылку на удалённую позицию,
+        // позиции после неё сдвигаются на -1.
+        self.history.retain(|&p| p != pos);
+        for p in self.history.iter_mut() {
+            if *p > pos {
+                *p -= 1;
+            }
+        }
+        // order хранит индексы в items: удаляем элемент и сдвигаем индексы.
+        if item_idx < self.items.len() {
+            self.items.remove(item_idx);
+        }
+        if item_idx < self.radio.len() {
+            self.radio.remove(item_idx);
+        }
+        for i in self.order.iter_mut() {
+            if *i > item_idx {
+                *i -= 1;
+            }
+        }
+        if self.pos < self.order.len() {
+            NextAction::Play(self.order[self.pos])
+        } else if self.is_wave() {
+            NextAction::WaveNeedBatch
+        } else {
+            NextAction::Stop
+        }
+    }
 }
 
 pub fn accept_gen(event_gen: u64, active_gen: u64) -> bool {
@@ -732,5 +776,113 @@ mod tests {
         let mut w = WaveState::new(vec![]);
         let fresh = w.accept_with(wave_ids(&["a", "a", "a", "a", "a"]), SeenFilter::Off, 50);
         assert_eq!(wave_got(&fresh), vec!["a"]);
+    }
+
+    #[test]
+    fn remove_current_middle_plays_next() {
+        let mut q = Queue::new(items(4), Source::Wave);
+        assert_eq!(q.next(true), NextAction::Play(1));
+        assert_eq!(q.current().unwrap().id, "t1");
+        let act = q.remove_current();
+        assert_eq!(act, NextAction::Play(1));
+        assert_eq!(q.items.len(), 3);
+        assert_eq!(q.radio.len(), 3);
+        assert_eq!(q.current().unwrap().id, "t2");
+        assert_eq!(q.items[1].id, "t2");
+        assert_eq!(q.next(true), NextAction::Play(2));
+        assert_eq!(q.current().unwrap().id, "t3");
+    }
+
+    #[test]
+    fn remove_current_last_wave_needs_batch() {
+        let mut q = Queue::new(items(2), Source::Wave);
+        assert_eq!(q.next(true), NextAction::Play(1));
+        assert_eq!(q.remove_current(), NextAction::WaveNeedBatch);
+        assert!(q.current().is_none());
+        assert_eq!(q.items.len(), 1);
+        q.append(vec![tr("c")]);
+        assert_eq!(q.current_item_index(), Some(1));
+        assert_eq!(q.current().unwrap().id, "c");
+    }
+
+    #[test]
+    fn remove_current_last_other_source_stops() {
+        let mut q = Queue::new(items(2), Source::Playlist { owner_uid: "1".into(), kind: 2 });
+        assert_eq!(q.next(true), NextAction::Play(1));
+        assert_eq!(q.remove_current(), NextAction::Stop);
+        assert!(q.current().is_none());
+    }
+
+    #[test]
+    fn remove_current_single_track_wave_needs_batch() {
+        let mut q = Queue::new(items(1), Source::Wave);
+        assert_eq!(q.remove_current(), NextAction::WaveNeedBatch);
+        assert!(q.order.is_empty());
+        q.append(vec![tr("c")]);
+        assert_eq!(q.current_item_index(), Some(0));
+        assert_eq!(q.current().unwrap().id, "c");
+    }
+
+    #[test]
+    fn remove_current_empty_queue() {
+        let mut wave = Queue::new(vec![], Source::Wave);
+        assert_eq!(wave.remove_current(), NextAction::WaveNeedBatch);
+        let mut pl = Queue::new(vec![], Source::Liked);
+        assert_eq!(pl.remove_current(), NextAction::Stop);
+    }
+
+    #[test]
+    fn remove_current_ignores_repeat_one() {
+        let mut q = Queue::new(items(2), Source::Wave);
+        q.set_repeat(Repeat::One);
+        assert_eq!(q.remove_current(), NextAction::Play(0));
+        assert_eq!(q.current().unwrap().id, "t1");
+    }
+
+    #[test]
+    fn remove_current_fixes_history() {
+        let mut q = Queue::new(items(3), Source::Wave);
+        assert_eq!(q.next(true), NextAction::Play(1));
+        assert_eq!(q.next(true), NextAction::Play(2));
+        assert_eq!(q.prev(), Some(1));
+        assert_eq!(q.current().unwrap().id, "t1");
+        assert_eq!(q.remove_current(), NextAction::Play(1));
+        assert_eq!(q.current().unwrap().id, "t2");
+        assert_eq!(q.history, vec![0]);
+        assert_eq!(q.prev(), Some(0));
+        assert_eq!(q.current().unwrap().id, "t0");
+    }
+
+    #[test]
+    fn remove_current_fixes_order_indices_after_item_removed() {
+        let mut q = Queue::new(items(5), Source::Wave);
+        q.set_shuffle(true, &mut zero_rng());
+        assert_eq!(q.next(true), NextAction::Play(2));
+        assert_eq!(q.next(true), NextAction::Play(3));
+        let act = q.remove_current();
+        let idx = match act {
+            NextAction::Play(i) => i,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(idx < q.items.len());
+        assert_eq!(q.items[idx].id, q.current().unwrap().id);
+        assert_eq!(q.items.len(), 4);
+        let mut seen: Vec<usize> = q.order.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen, vec![0, 1, 2, 3]);
+        assert!(q.order.iter().all(|&i| i < q.items.len()));
+        assert!(q.history.iter().all(|&p| p < q.order.len()));
+    }
+
+    #[test]
+    fn remove_current_keeps_radio_flags() {
+        let mut q = Queue::new(items(2), Source::Playlist { owner_uid: "1".into(), kind: 2 });
+        q.append_radio(vec![tr("c")]);
+        assert_eq!(q.radio, vec![false, false, true]);
+        assert_eq!(q.remove_current(), NextAction::Play(0));
+        assert_eq!(q.current().unwrap().id, "t1");
+        assert_eq!(q.radio, vec![false, true]);
+        assert_eq!(q.items.len(), 2);
     }
 }
